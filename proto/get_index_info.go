@@ -34,7 +34,7 @@ type GetIndexInfoReply struct {
 	Open       float64          // 开盘点位，刻度口径同最新点位。
 	High       float64          // 最高点位，刻度口径同最新点位。
 	Low        float64          // 最低点位，刻度口径同最新点位。
-	ServerTime string           // 服务端时间，由报文中的编码整数格式化得到。
+	ServerTime string           // 快照更新时间，格式为 HH:MM:SS.000。
 	AfterHour  int              // 盘后字段或扩展标记，语义待确认。
 	Vol        int              // 总成交量，单位口径以协议为准。
 	CurVol     int              // 现量，即最近一笔成交量。
@@ -127,13 +127,13 @@ func (obj *GetIndexInfo) ParseResponse(header *RespHeader, data []byte) error {
 	}
 	obj.reply.Active = binary.LittleEndian.Uint16(rawActive)
 
-	// 快照变长字段序列：最新点位、昨收差值、开盘差值、最高差值、最低差值、服务端时间、盘后标记。
+	// 快照变长字段序列：最新点位、昨收差值、开盘差值、最高差值、最低差值、时间差值、盘后标记。
 	closeRaw := getprice(data, &pos)
 	preCloseDiff := getprice(data, &pos)
 	openDiff := getprice(data, &pos)
 	highDiff := getprice(data, &pos)
 	lowDiff := getprice(data, &pos)
-	serverTimeRaw := getprice(data, &pos)
+	serverTimeDiff := getprice(data, &pos)
 	afterHourRaw := getprice(data, &pos)
 	// 总成交量、现量。
 	obj.reply.Vol = getprice(data, &pos)
@@ -171,7 +171,7 @@ func (obj *GetIndexInfo) ParseResponse(header *RespHeader, data []byte) error {
 	obj.reply.Open = float64(closeRaw+openDiff) / 100.0
 	obj.reply.High = float64(closeRaw+highDiff) / 100.0
 	obj.reply.Low = float64(closeRaw+lowDiff) / 100.0
-	obj.reply.ServerTime = formatServerTime(serverTimeRaw)
+	obj.reply.ServerTime = formatServerTime(closeRaw, serverTimeDiff)
 	obj.reply.AfterHour = afterHourRaw
 
 	// 档位价格为累计差值，逐档累加后除以 100 还原为档位价格。

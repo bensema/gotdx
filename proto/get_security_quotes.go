@@ -45,7 +45,7 @@ type SecurityQuote struct {
 	Open       float64 // 今开价，单位为元，基准价加差值后除以 100。
 	High       float64 // 最高价，单位为元，基准价加差值后除以 100。
 	Low        float64 // 最低价，单位为元，基准价加差值后除以 100。
-	ServerTime string  // 服务端时间，格式为时:分:秒，由 `formatServerTime` 格式化。
+	ServerTime string  // 快照更新时间，格式为 HH:MM:SS.000。
 	NegPrice   float64 // 特殊价格字段，基准差值除以 100，常见场景下可忽略，语义待确认。
 	Vol        int     // 总成交量，变长整数解码。
 	CurVol     int     // 现量（最近一笔成交量），变长整数解码。
@@ -199,8 +199,7 @@ func (obj *GetSecurityQuotes) ParseResponse(header *RespHeader, data []byte) err
 		openDiff := getprice(data, &pos)
 		highDiff := getprice(data, &pos)
 		lowDiff := getprice(data, &pos)
-		// 服务端时间原始编码，交 `formatServerTime` 格式化。
-		serverTimeRaw := getprice(data, &pos)
+		serverTimeDiff := getprice(data, &pos)
 		// 特殊价格差值，语义待确认。
 		negPriceRaw := getprice(data, &pos)
 		// 总成交量与现量，均为变长整数解码。
@@ -221,7 +220,7 @@ func (obj *GetSecurityQuotes) ParseResponse(header *RespHeader, data []byte) err
 		ele.Open = float64(basePrice+openDiff) / 100.0
 		ele.High = float64(basePrice+highDiff) / 100.0
 		ele.Low = float64(basePrice+lowDiff) / 100.0
-		ele.ServerTime = formatServerTime(serverTimeRaw)
+		ele.ServerTime = formatServerTime(basePrice, serverTimeDiff)
 		ele.NegPrice = float64(negPriceRaw) / 100.0
 		ele.Vol = vol
 		ele.CurVol = curVol

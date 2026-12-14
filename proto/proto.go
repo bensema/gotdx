@@ -371,35 +371,32 @@ func decodeDateNum(category uint16, num uint32, index bool) (time.Time, bool) {
 	return t, true
 }
 
-// formatServerTime 将服务端打包的时间整数格式化为「时:分:秒.毫秒」字符串。
-//
-// 参数 `raw` 为服务端打包的时间整数；返回格式化后的时间字符串。
-// 服务端低位段以六十分之一档折算秒；分钟位本身不合法时说明已发生进位，需先把低位段整体折算为分钟再拆分。
-// 传入值为 0 或 100 表示无有效时间，直接返回零时刻。
-func formatServerTime(raw int) string {
-	if raw == 0 || raw == 100 {
-		return "00:00:00.000"
+// formatServerTime 还原主站快照的更新时间。与昨收等字段一样，时间以相对
+// 原始基准价的差值传输。例如 2437 + 14997564 = 15000001，对应 15:00:00。
+func formatServerTime(basePrice, timeDiff int) string {
+	const missing = "00:00:00.000"
+	if timeDiff <= 0 || timeDiff == 100 || timeDiff == 1000 || timeDiff == 10000 {
+		return missing
 	}
 
-	ts := raw
-	minutesField := (ts / 10000) % 100
-	if minutesField < 60 {
-		hours := ts / 1000000
-		minutes := minutesField
-		secondsMillis := float64(ts%10000) * 60 / 10000.0
-		seconds := int(secondsMillis)
-		millis := int((secondsMillis - float64(seconds)) * 1000)
-		return time.Date(0, 1, 1, hours, minutes, seconds, millis*int(time.Millisecond), time.Local).Format("15:04:05.000")
+	// 日间 HHMMSS 随报价精度放大 100、1000 或 10000 倍。快照不带小数位数，
+	// 按数量级区分：两位小数最多为 23xxxxxx，三位小数最多为 23xxxxxxx。
+	packed := int64(basePrice) + int64(timeDiff)
+	unit := int64(100)
+	switch {
+	case packed >= 300_000_000:
+		unit = 10000
+	case packed >= 30_000_000:
+		unit = 1000
 	}
 
-	// 分钟位超过 59 属于进位后的非法取值，按整段分钟重新拆分。
-	total := float64(ts%1000000) * 60 / 1000000.0
-	hours := ts / 1000000
-	minutes := int(total / 60)
-	secondsMillis := total - float64(minutes*60)
-	seconds := int(secondsMillis)
-	millis := int((secondsMillis - float64(seconds)) * 1000)
-	return time.Date(0, 1, 1, hours, minutes, seconds, millis*int(time.Millisecond), time.Local).Format("15:04:05.000")
+	// 与 0x0547 的整秒时间对照，放大后的值在整秒两侧都有舍入误差。
+	hhmmss := (packed + unit/2) / unit
+	hour, minute, second := hhmmss/10000, hhmmss/100%100, hhmmss%100
+	if hhmmss <= 1 || hour > 23 || minute > 59 || second > 59 {
+		return missing
+	}
+	return fmt.Sprintf("%02d:%02d:%02d.000", hour, minute, second)
 }
 
 // parseYMD 把按 YYYYMMDD 打包的整数解析为本地日期，时分秒置零。

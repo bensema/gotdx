@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"math"
-	"time"
 )
 
 // ExStock 表示待查询行情的扩展市场品种标识，由市场类别与证券代码组成。
@@ -532,13 +531,11 @@ func parseExQuoteItem(data []byte, codeLen int) (ExQuoteItem, error) {
 	pos += 2
 	item.Unknown12 = data[pos]
 
-	// 日期编号为 0 表示无有效日期，使用固定基准日期 1900-01-01；
+	// 日期编号的年份为 0 表示无有效日期，使用固定基准日期 1900-01-01；
 	// 否则按 `YYYYMMDD` 拆分成本地时间并格式化为日期文本。
-	if dateRaw == 0 {
+	item.Date = formatMarketYMD(dateRaw)
+	if dateRaw/10000 == 0 {
 		item.Date = "1900-01-01"
-	} else {
-		d := time.Date(int(dateRaw/10000), time.Month((dateRaw%10000)/100), int(dateRaw%100), 0, 0, 0, 0, time.Local)
-		item.Date = d.Format("2006-01-02")
 	}
 
 	return item, nil

@@ -24,7 +24,7 @@ func main() {
 	}
 
 	for _, item := range items {
-		log.Printf("quotes_encrypt code=%s time=%s close=%.2f open=%.2f high=%.2f low=%.2f bids=%d asks=%d",
+		log.Printf("quotes_encrypt code=%s 快照更新=%s close=%.2f open=%.2f high=%.2f low=%.2f bids=%d asks=%d",
 			item.Code, item.Time, item.Close, item.Open, item.High, item.Low, len(item.BidLevels), len(item.AskLevels))
 	}
 }

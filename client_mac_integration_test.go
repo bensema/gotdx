@@ -22,6 +22,27 @@ func newMACIntegrationClient() *Client {
 	)
 }
 
+func TestMACBoardMemberSortIntegration(t *testing.T) {
+	requireIntegration(t)
+	client := newMACIntegrationClient()
+	defer client.Disconnect()
+	for _, sortType := range []MACSortType{MACSortVolume, MACSortTotalAmount} {
+		items, err := client.MACBoardMembersQuotesWithFilter("880761", 10, uint16(sortType), uint8(MACSortOrderDesc), MACFilterST, MACFilterBJ)
+		if err != nil || len(items) < 2 {
+			t.Fatalf("sort=%d items=%d err=%v", sortType, len(items), err)
+		}
+		for i, item := range items[1:] {
+			prev := items[i]
+			if sortType == MACSortVolume && item.Vol > prev.Vol {
+				t.Fatalf("volume increased from %d to %d", prev.Vol, item.Vol)
+			}
+			if sortType == MACSortTotalAmount && item.Amount > prev.Amount {
+				t.Fatalf("amount increased from %v to %v", prev.Amount, item.Amount)
+			}
+		}
+	}
+}
+
 func Test_tdx_MACRecentProtocols(t *testing.T) {
 	requireIntegration(t)
 

@@ -5,6 +5,7 @@ package main
 
 import (
 	"log"
+	"time"
 
 	"github.com/bensema/gotdx/examples/internal/exampleutil"
 	"github.com/bensema/gotdx/types"
@@ -23,6 +24,6 @@ func main() {
 
 	for _, item := range items {
 		log.Printf("%s open=%.2f high=%.2f low=%.2f close=%.2f vol=%d",
-			item.DateTime, item.Open, item.High, item.Low, item.Close, item.Vol)
+			item.DateTime.Format(time.DateOnly), item.Open, item.High, item.Low, item.Close, item.Vol)
 	}
 }

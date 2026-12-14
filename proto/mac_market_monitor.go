@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"io"
-	"math"
 	"strings"
 )
 
@@ -51,7 +50,8 @@ type MACMarketMonitorItem struct {
 	V1          uint8   // 附属标识字节，含义随异动类型变化，语义待确认。
 	V2          float64 // 附属单精度浮点数值一，含义随异动类型变化，语义待确认。
 	V3          float64 // 附属单精度浮点数值二，含义随异动类型变化，语义待确认。
-	V4          float64 // 附属单精度浮点数值三，含义随异动类型变化，语义待确认。
+	V4          float64 // 负载末尾的 uint32，保留 float64 类型以兼容已有调用。
+	Flag        uint8   // 负载之后的标志字节。
 }
 
 // defaultMACMarketMonitorLimits 返回五档监控阈值的默认值，依次对应不同异动档位；
@@ -132,29 +132,20 @@ func (obj *MACMarketMonitor) ParseResponse(header *RespHeader, data []byte) erro
 		if base+32 > len(data) {
 			return io.ErrUnexpectedEOF
 		}
-		// 可变负载区为偏移 15:28 共 13 字节：首字节为附属标识，其后三段单精度浮点依次为附属数值。
-		payload := data[base+15 : base+28]
-		v1 := payload[0]
-		v2 := float64(math.Float32frombits(binary.LittleEndian.Uint32(payload[1:5])))
-		v3 := float64(math.Float32frombits(binary.LittleEndian.Uint32(payload[5:9])))
-		v4 := float64(math.Float32frombits(binary.LittleEndian.Uint32(payload[9:13])))
-		// 异动类型字节决定负载区应解释为何种描述文案与数值。
-		desc, value := unpackUnusualByType(data[base+9], payload)
-
-		// 记录头部：市场（0:2）、GBK 代码（2:8）、序号（11:13）、类型字节（9）；
-		// 时间（29）为小时，（30:32）为两字节整数，拆出分钟与秒。
+		record := decodeUnusualRecord(data[base : base+32])
 		item := MACMarketMonitorItem{
-			Index:       binary.LittleEndian.Uint16(data[base+11 : base+13]),
-			Market:      binary.LittleEndian.Uint16(data[base : base+2]),
-			Code:        Utf8ToGbk(data[base+2 : base+8]),
-			Time:        fmt.Sprintf("%02d:%02d:%02d", int(data[base+29]), int(binary.LittleEndian.Uint16(data[base+30:base+32]))/100, int(binary.LittleEndian.Uint16(data[base+30:base+32]))%100),
-			Desc:        desc,
-			Value:       value,
-			UnusualType: data[base+9],
-			V1:          v1,
-			V2:          v2,
-			V3:          v3,
-			V4:          v4,
+			Index:       record.Index,
+			Market:      record.Market,
+			Code:        record.Code,
+			Time:        record.Time,
+			Desc:        record.Desc,
+			Value:       record.Value,
+			UnusualType: record.UnusualType,
+			V1:          record.V1,
+			V2:          record.V2,
+			V3:          record.V3,
+			V4:          float64(record.V4),
+			Flag:        record.Flag,
 		}
 		obj.reply.List = append(obj.reply.List, item)
 	}

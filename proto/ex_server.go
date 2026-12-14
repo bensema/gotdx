@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"fmt"
 	"math"
-	"time"
 )
 
 // ExLogin 表示扩展市场服务器登录握手协议，发送固定握手报文并解析服务器时间、名称与地址等信息。
@@ -73,7 +72,7 @@ func (obj *ExLogin) ParseResponse(header *RespHeader, data []byte) error {
 	hour := int(data[58])
 	second := int(data[60])
 
-	obj.reply.DateTime = time.Date(int(year), time.Month(month), day, hour, minute, second, 0, time.Local).Format("2006-01-02 15:04:05")
+	obj.reply.DateTime = formatLoginClock(int(year), month, day, hour, minute, second)
 	// 偏移 61:82 为服务器名称，93:244 为描述文本，247:299 为服务器地址，均为 GBK 编码。
 	obj.reply.ServerName = Utf8ToGbk(data[61:82])
 	obj.reply.Desc = Utf8ToGbk(data[93:244])
@@ -161,13 +160,7 @@ func (obj *ExServerInfo) ParseResponse(header *RespHeader, data []byte) error {
 	// 分别拆分出年月日与时分秒后按本地时区组装。
 	dateNow := binary.LittleEndian.Uint32(data[80:84])
 	timeNow := binary.LittleEndian.Uint32(data[84:88])
-	year := int(dateNow / 10000)
-	month := int((dateNow % 10000) / 100)
-	day := int(dateNow % 100)
-	hour := int(timeNow / 10000)
-	minute := int((timeNow % 10000) / 100)
-	second := int(timeNow % 100)
-	obj.reply.TimeNow = time.Date(year, time.Month(month), day, hour, minute, second, 0, time.Local).Format("2006-01-02 15:04:05")
+	obj.reply.TimeNow = formatServerDateTime(dateNow, timeNow)
 	obj.reply.Name = Utf8ToGbk(data[159:189])
 	// 服务器名称与显示名称取同一段文本。
 	obj.reply.ServerName = obj.reply.Name

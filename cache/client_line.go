@@ -460,11 +460,6 @@ func macBarsCacheKey(market uint8, code string, period, times, adjust uint16) st
 // 回源仍走原方法，因此分页拼接、换手率按流通股本回填
 // （applyMACSymbolBarTurnover）与期货 K 线时间换算（resolveMACFuturesDateTimes）
 // 都在回源时完成；命中缓存直接返回写入时的快照，不重算换手率。
-//
-// 已知边界（继承原接口）：`MACSymbolBars` 的多页循环以「不足一页即停」判断，
-// 而协议每次多取一根又被剔除，单页实际返回 `DefaultMACSymbolBarsPage-1` 条，
-// 因此 count 超过该值时原方法也只返回约一页的量；缓存对此保持同样的返回，
-// 且因条数不足 count 而每次都会回源（不做额外补偿）。
 func (c *CacheClient) MACSymbolBars(market uint8, code string, period uint16,
 	times uint16, start uint32, count uint32, adjust uint16) ([]proto.MACSymbolBar, error) {
 	// 空窗口不触网：原方法在 count=0 时同样直接返回空列表。

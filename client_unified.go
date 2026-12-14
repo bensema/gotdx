@@ -6,7 +6,6 @@ import (
 
 	"github.com/bensema/gotdx/proto"
 	"github.com/bensema/gotdx/types"
-	"github.com/spf13/cast"
 )
 
 // quotationClient 返回用于主站行情请求的已连接客户端。
@@ -191,15 +190,16 @@ func (client *Client) StockKLine(category uint16, market uint8, code string, sta
 	if err != nil {
 		return nil, err
 	}
-	client.StockKLine930(category, market, code, reply)
+	qc.StockKLine930(category, market, code, reply)
 	applyTurnoverToBars(reply.List, client.loadFloatShares(qc, market, code))
 	return reply.List, nil
 }
 
 // build930SecurityBar 依据 09:31 参考线与当日首笔成交构造 09:30 首根分钟线，
 // 同步填充 Year/Month/Day/Hour/Minute 与 DateTime，保持与协议解码字段一致。
-func build930SecurityBar(ref proto.SecurityBar, price float64, vol float64) proto.SecurityBar {
+func build930SecurityBar(ref proto.SecurityBar, price float64, lots float64) proto.SecurityBar {
 	dt := time.Date(ref.DateTime.Year(), ref.DateTime.Month(), ref.DateTime.Day(), 9, 30, 0, 0, ref.DateTime.Location())
+	vol := lots * 100 // 逐笔成交量按手返回，主站 K 线按股返回。
 	bar := proto.SecurityBar{
 		Open:     price,
 		High:     price,
@@ -207,7 +207,7 @@ func build930SecurityBar(ref proto.SecurityBar, price float64, vol float64) prot
 		Close:    price,
 		PreClose: ref.PreClose,
 		Vol:      vol,
-		Amount:   vol * price * 100,
+		Amount:   vol * price,
 		Year:     dt.Year(),
 		Month:    int(dt.Month()),
 		Day:      dt.Day(),
@@ -220,41 +220,69 @@ func build930SecurityBar(ref proto.SecurityBar, price float64, vol float64) prot
 	return bar
 }
 
-// StockKLine930 补齐 1 分钟分时中缺失的 09:30 首根 K 线；仅对 1 分钟与扩展 1 分钟周期生效。
-//
-// 参数 `category` 为 K 线周期类别，仅 `types.KLINE_TYPE_1MIN` 与 `types.KLINE_TYPE_EXHQ_1MIN` 触发
-// 重建；参数 `market` 为市场代码，参数 `code` 为证券代码，用于回查逐笔成交；参数 `reply` 为待就地
-// 修改的 K 线应答，重建后的首根线插入序列头部并同步更新 `Count`。服务器通常从 09:31 开始返回分钟线，
-// 09:30 集合竞价首笔成交缺失；本方法依据当日或历史首笔逐笔成交重建该首根线，其开、高、低、收均为
-// 首笔成交价。
-func (client *Client) StockKLine930(category uint16, market uint8, code string, reply *proto.GetSecurityBarsReply) {
-	if category == types.KLINE_TYPE_EXHQ_1MIN || category == types.KLINE_TYPE_1MIN {
-		// 取服务器当前交易日期，用于区分当前 K 线属于当日还是历史日期。
-		if info, err := client.GetServerHeartbeat(); err == nil {
-			list := make([]proto.SecurityBar, 0)
-			for _, v := range reply.List {
-				if v.DateTime.Format(time.TimeOnly) == "09:31:00" {
-					if cast.ToUint32(v.DateTime.Format("20060102")) == info.Date {
-						// 当日：拉取当日全部逐笔成交，取首笔作为 09:30 线价格。
-						if trans, err := client.StockFullTransaction(market, code); err == nil && len(trans) > 0 {
-							data := build930SecurityBar(v, trans[0].Price, cast.ToFloat64(trans[0].Vol))
-							v.PreClose = trans[0].Price
-							list = append(list, data)
-						}
-					} else {
-						// 历史日期：拉取当日历史逐笔成交重建 09:30 线。
-						if trans, err := client.StockHistoryFullTransaction(cast.ToUint32(v.DateTime.Format("20060102")), market, code); err == nil && len(trans) > 0 {
-							data := build930SecurityBar(v, trans[0].Price, cast.ToFloat64(trans[0].Vol))
-							v.PreClose = trans[0].Price
-							list = append(list, data)
-						}
-					}
-				}
-				list = append(list, v)
-			}
-			reply.List = list
-			reply.Count = uint16(len(list))
+// openingTrade 从主站当日或历史逐笔中读取开盘首笔。时间只有分钟精度。
+func (client *Client) openingTrade(market uint8, code string, date, today uint32) (string, float64, int) {
+	if date == today {
+		trades, err := client.StockFullTransaction(market, code)
+		if err == nil && len(trades) > 0 {
+			return trades[0].Time, trades[0].Price, trades[0].Vol
 		}
+	} else {
+		trades, err := client.StockHistoryFullTransaction(date, market, code)
+		if err == nil && len(trades) > 0 {
+			return trades[0].Time.Format("15:04"), trades[0].Price, trades[0].Vol
+		}
+	}
+	return "", 0, 0
+}
+
+// StockKLine930 从 09:31 首分钟中拆出开盘首笔，生成 09:30 K 线。
+// 仅处理一分钟周期。已有开盘线、取不到首笔或量额不匹配时保留原始记录。
+func (client *Client) StockKLine930(category uint16, market uint8, code string, reply *proto.GetSecurityBarsReply) {
+	if (category != types.KLINE_TYPE_EXHQ_1MIN && category != types.KLINE_TYPE_1MIN) || reply == nil {
+		return
+	}
+
+	var today uint32
+	var list []proto.SecurityBar
+	start := 0
+	for i, bar := range reply.List {
+		t := bar.DateTime
+		if t.Hour() != 9 || t.Minute() != 31 || t.Second() != 0 {
+			continue
+		}
+		if i > 0 && reply.List[i-1].DateTime.Equal(t.Add(-time.Minute)) {
+			continue
+		}
+		if today == 0 {
+			info, err := client.GetServerHeartbeat()
+			if err != nil || info.Date == 0 {
+				return
+			}
+			today = info.Date
+		}
+		date := uint32(t.Year()*10000 + int(t.Month())*100 + t.Day())
+		clock, price, lots := client.openingTrade(market, code, date, today)
+		if clock < "09:25" || clock > "09:30" || lots <= 0 || price <= 0 || price < bar.Low || price > bar.High {
+			continue
+		}
+		opening := build930SecurityBar(bar, price, float64(lots))
+		// 原始首分钟已含竞价成交。拆分时保留两根的合计量额，避免重复计入。
+		if opening.Vol > bar.Vol || opening.Amount > bar.Amount {
+			continue
+		}
+		bar.Vol -= opening.Vol
+		bar.Amount -= opening.Amount
+		bar.PreClose = price
+		bar.RisePrice = bar.GetRisePrice()
+		bar.RiseRate = bar.GetRiseRate()
+		list = append(list, reply.List[start:i]...)
+		list = append(list, opening, bar)
+		start = i + 1
+	}
+	if start != 0 {
+		reply.List = append(list, reply.List[start:]...)
+		reply.Count = uint16(len(reply.List))
 	}
 }
 
@@ -271,8 +299,9 @@ func (client *Client) StockFullKLine(category uint16, market uint8, code string,
 	}
 	reply := &proto.GetSecurityBarsReply{}
 	count := uint16(20)
-	for start := uint16(0); ; start += count {
-		r, err := qc.GetKLine(category, market, code, start, count, times, adjust)
+pages:
+	for start := 0; start <= math.MaxUint16; start += int(count) {
+		r, err := qc.GetKLine(category, market, code, uint16(start), count, times, adjust)
 		if err != nil {
 			return nil, err
 		}
@@ -281,8 +310,7 @@ func (client *Client) StockFullKLine(category uint16, market uint8, code string,
 			if f(r.List[i]) {
 				reply.Count += r.Count - uint16(i)
 				reply.List = append(r.List[i:], reply.List...)
-				applyTurnoverToBars(reply.List, client.loadFloatShares(qc, market, code))
-				return reply.List, nil
+				break pages
 			}
 		}
 		// 未命中：把本页 K 线拼到已收集序列前面，继续向前翻页。
@@ -293,7 +321,7 @@ func (client *Client) StockFullKLine(category uint16, market uint8, code string,
 			break
 		}
 	}
-	client.StockKLine930(category, market, code, reply)
+	qc.StockKLine930(category, market, code, reply)
 	applyTurnoverToBars(reply.List, client.loadFloatShares(qc, market, code))
 	return reply.List, nil
 }
@@ -313,7 +341,7 @@ func (client *Client) StockKLineOffset(category uint16, market uint8, code strin
 	if err != nil {
 		return nil, err
 	}
-	client.StockKLine930(category, market, code, reply)
+	qc.StockKLine930(category, market, code, reply)
 	applyTurnoverToBars(reply.List, client.loadFloatShares(qc, market, code))
 	return reply.List, nil
 }
@@ -1334,7 +1362,7 @@ func decimalPriceFactor(decimal int8, currentDivisor float64) float64 {
 	return currentDivisor / divisor
 }
 
-// loadFloatShares 获取单只证券的流通股本。
+// loadFloatShares 获取单只证券的流通股本（股）。
 //
 // 参数 `qc` 为已连接的主站客户端；参数 `market` 为市场代码；参数 `code` 为证券代码。空代码直接返回 0；
 // 财务信息拉取失败或流通股本非正时返回 0。
@@ -1345,7 +1373,7 @@ func (client *Client) loadFloatShares(qc *Client, market uint8, code string) flo
 	return client.loadFloatSharesMap(qc, []stockKey{{Market: market, Code: code}})[stockKey{Market: market, Code: code}]
 }
 
-// loadFloatSharesMap 批量获取流通股本。
+// loadFloatSharesMap 批量获取流通股本（股）。
 //
 // 参数 `qc` 为已连接的主站客户端；参数 `keys` 为待查询的市场/代码键序列，重复键只查询一次。财务
 // 信息拉取失败或流通股本非正的键跳过，不出现在返回映射中。
@@ -1367,12 +1395,13 @@ func (client *Client) loadFloatSharesMap(qc *Client, keys []stockKey) map[stockK
 		if finance == nil || finance.FloatShares <= 0 {
 			continue
 		}
-		out[key] = float64(finance.FloatShares)
+		// 财务协议以万股返回，快照和 K 线的换手率计算都以股为分母。
+		out[key] = float64(finance.FloatShares) * 10000
 	}
 	return out
 }
 
-// applyTurnoverToSecurityQuotes 用流通股本回填详细盘口换手率。
+// applyTurnoverToSecurityQuotes 用成交量（手）和流通股本（股）回填详细盘口换手率（%）。
 //
 // 参数 `items` 为待回填的详细盘口序列；参数 `shares` 为市场/代码到流通股本的映射，股本缺失或非正的
 // 证券跳过。
@@ -1384,7 +1413,7 @@ func applyTurnoverToSecurityQuotes(items []proto.SecurityQuote, shares map[stock
 	}
 }
 
-// applyTurnoverToQuoteList 用流通股本回填行情快照换手率。
+// applyTurnoverToQuoteList 用成交量（手）和流通股本（股）回填行情快照换手率（%）。
 //
 // 参数 `items` 为待回填的快照行情序列；参数 `shares` 为市场/代码到流通股本的映射，股本缺失或非正的
 // 条目跳过。
@@ -1396,7 +1425,7 @@ func applyTurnoverToQuoteList(items []proto.QuoteListItem, shares map[stockKey]f
 	}
 }
 
-// applyTurnoverToBars 用单只证券流通股本回填 K 线换手率。
+// applyTurnoverToBars 用成交量（股）和流通股本（股）回填 K 线换手率（%）。
 //
 // 参数 `items` 为待回填的 K 线条目序列；参数 `floatShares` 为该证券流通股本，非正时不处理。
 func applyTurnoverToBars(items []proto.SecurityBar, floatShares float64) {
@@ -1408,7 +1437,7 @@ func applyTurnoverToBars(items []proto.SecurityBar, floatShares float64) {
 	}
 }
 
-// applyTurnoverToVolumeProfile 用流通股本回填成交分布的总换手率。
+// applyTurnoverToVolumeProfile 用成交量（手）和流通股本（股）回填成交分布的总换手率（%）。
 //
 // 参数 `reply` 为待回填的成交分布应答；参数 `floatShares` 为流通股本。应答为空或股本非正时不处理。
 func applyTurnoverToVolumeProfile(reply *proto.GetVolumeProfileReply, floatShares float64) {

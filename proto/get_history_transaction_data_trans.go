@@ -97,6 +97,9 @@ func (obj *GetHistoryTransactionDataWithTrans) ParseResponse(header *RespHeader,
 	// 累计成交价；协议每条给出的是价格差值。
 	lastPrice := 0
 	for i := uint16(0); i < obj.reply.Count; i++ {
+		if len(data)-pos < 7 {
+			return fmt.Errorf("invalid history transaction with trans item %d", i)
+		}
 		// 编码时分，与请求日期拼接为本地成交时间。
 		hour, minute := gettime(data, &pos)
 		// 价格差值（变长编码）。

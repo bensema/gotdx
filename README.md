@@ -528,6 +528,7 @@ MACSymbolBars 返回 `[]proto.MACSymbolBar`；ZSet 存已闭合历史根 + 实�
 | 批量主行情 | `go run ./examples/stock_batch_quotes` |
 | 列表与分页遍历 | `go run ./examples/stock_list` / `go run ./examples/stock_paged_list` |
 | K 线与指数工具 | `go run ./examples/stock_kline` / `go run ./examples/stock_index_tools` |
+| 按日期下载 A 股和扩展市场原始 K 线、核对 09:30 补点 | `go run ./examples/history_kline` |
 | 分时、历史分时、逐笔 | `go run ./examples/stock_tick` / `go run ./examples/stock_history` / `go run ./examples/stock_transaction` |
 | F10、公司资料、板块文件 | `go run ./examples/stock_f10_block` / `go run ./examples/stock_company_raw` / `go run ./examples/stock_block_raw` |
 | 市场监控 | `go run ./examples/stock_market_watch` |
@@ -620,6 +621,34 @@ MACSymbolBars 返回 `[]proto.MACSymbolBar`；ZSet 存已闭合历史根 + 实�
 <a id="viewer"></a>
 ## Web Viewer
 
+各查询共用中文表头，可切换原字段名、筛选结果、查看请求参数、原始响应和字段说明。桌面端用左侧接口列表，窄屏使用下拉选择。
+
+### 按日期下载历史原始 K 线
+
+主站和扩展站均按日期闭区间返回未复权 K 线，保留服务端返回的首根 K 线和原始时间，单次请求不自动翻页。
+
+| Web Viewer | Go 高层方法 | 底层方法 | 单次上限 |
+| --- | --- | --- | --- |
+| `stock_history_kline` | `StockHistoryKLine` | `GetHistoryKLine`（主站 `0x0FCD`） | 1,000 根 |
+| `ex_history_kline`、`goods_history_kline` | `ExHistoryKLine`、`GoodsHistoryKLine` | `ExGetHistoryKLine`（扩展站 `0x2417`） | 1,500 根 |
+
+高层参数依次为 `market, code, period, startDate, endDate, days`。周期 `0` 为 5 分钟，`4` 为日线，`7` 为 1 分钟，Go 入口也将 `8` 转为 `7`。例如 `client.StockHistoryKLine(0, "000001", 7, 20261125, 20261125, 0)` 下载指定日期的原始分钟线。完整示例见 [history_kline](examples/history_kline/main.go)。
+
+日期使用 `YYYYMMDD`。结束日填 0 取本地当天。指定开始日时 `days` 必须为 0，范围过长时请分段查询。开始日填 0 时按 `days` 向前回推工作日，仅跳过周末，未扣除节假日。`days` 为 0 或超过估算上限时按 `StockHistoryKLineMaxDays(period)` 或 `GoodsHistoryKLineMaxDays(market, period)` 的上限计算。
+
+主站日线兼容浮点和定点报价。定点价格按证券代码区分股票、指数、基金和可转债等常见品种。带 `0xc364` 标记的日线成交量按百股换算，原始数量和尾字段保留在 `RawVol`、`RawTail` 中。扩展站的成交量沿用对应市场的协议单位。
+
+### 行情时间与单位
+
+- 查看器的 `stock_quotes`、`stock_quotes_list`、`stock_quotes_detail` 并列显示最后成交时间和主站快照更新时间。快照可在盘后继续更新，同批证券也可能显示同一时间。最后成交取自 MAC 最新一笔成交，默认按市场和代码去重，每只证券额外查询一次。无逐笔时留空并提示。取消“查询最后成交”或传 `last_trade=false` 可仅查主站。Go SDK 的快照方法仍只查主站，参见[股票快照示例](examples/stock_quotes/main.go)。
+- `stock_tick_chart` 和 `stock_history_tick_chart` 的主站报文没有逐点时间。查看器对沪深京常规分时按每分钟结束点推算，上午为 09:31 至 11:30，下午为 13:01 至 15:00。当日分时的 `start` 从 0 起算，`count=0` 表示显示余下全部点。缩略采样仅按返回顺序展示。
+- 查看开盘补点可用 `stock_kline` 或 `stock_kline_offset`，收盘后设 `category=8, start=0, count=240, times=1, adjust=0`。`StockKLine`、`StockKLineOffset` 和 `StockFullKLine` 在包含 09:31 的一分钟序列中查当日或历史首笔成交，将符合条件的开盘首笔拆到 09:30。原始成交可能发生在 09:25，09:30 是合成 K 线标签。拆分后两根合计量额保持不变，09:31 以上一根收盘价重算涨跌。已有 09:30、未取得有效首笔或量额无法拆分时保留原记录。原始历史下载和分时点序列不补点，已缓存的旧分钟线需重新拉取。
+- 主站逐笔保留分钟精度，MAC 逐笔保留交易日和秒级时间。MAC 多页成交和 K 线按时间顺序拼接。查看器完整展示多日分时、逐笔和 K 线。日线及更长周期只显示日期。
+- 美股常规分钟线和秒线将凌晨 0 点至 5 点 59 分归到次日。扩展市场和商品的原始历史 K 线、分时和逐笔保留协议交易日，时刻另列。详见[行情时间验收记录](docs/market_time_audit.md)。
+- 主站股票快照成交量以手计，K 线成交量以股计，财务流通股本由万股换算成股。换手率按百分数返回，`1.00` 表示 1%。修复前已缓存的历史 K 线需重新拉取才能更新换手率。
+
+### 查询入口
+
 仓库内置了一个轻量的网页查看器，适合在这些场景下使用：
 
 - 先确认某个方法应该填哪些参数。
@@ -645,24 +674,57 @@ http://127.0.0.1:8080
 
 Web Viewer 中的 ICFQS HTTP 原始接口已按 `主题投资`、`行情`、`龙虎榜`、`每日复盘` 分组；多表响应可用 `table_index` 选择展示的 `ResultSets`，完整响应保留在 Raw 面板。
 
+批量行情使用 `ICFQSFormatQuotes` 识别 `ListHead/ListItem`、`listhead/listitem` 和 `listHead/listItem`。缺少有效列表时，默认展示 `ResultSets` 第二张表，仅有一张表或带非空 `tables` 列表时展示第一张。
+
+### MAC 板块过滤与动态行情
+
+板块成员、固定报价和动态报价均支持 `exclude_filter`。例如排除 ST 和北交所可填 `36`（`4 | 32`）。以下示例按 10 日涨幅降序取前 20 只。
+
+```go
+client := gotdx.NewMAC()
+defer client.Disconnect()
+items, err := client.MACBoardMembersQuotesWithFilter(
+	"880761", 20, uint16(gotdx.MACSortChange10DPct), uint8(gotdx.MACSortOrderDesc),
+	gotdx.MACFilterST, gotdx.MACFilterBJ,
+)
+if err != nil {
+	log.Fatal(err)
+}
+for _, item := range items {
+	log.Println(item.Symbol, item.Close, gotdx.DecodeMACStockTagFlags(item.StockTagFlags))
+}
+```
+
+- 排序按买一价用 `MACSortBid`（7），卖一价用 `MACSortAsk`（8），成交量用 `MACSortVolume`（9），成交额用 `MACSortTotalAmount`（10）。旧常量 `MACSortVol` 和 `MACSortAmount` 仍发送 7 和 8。
+- `MACBoardMembersWithFilter`、`MACBoardMembersQuotesWithFilter` 和 `MACBoardMembersQuotesDynamicWithFilter` 在每页应用相同条件。单页查询使用对应的 `GetMAC*` 方法和 `MACFilterFlags(...)`，从 `Total` 获取过滤后的总数。
+- 板块请求 `0x122c` 和 `MACBoardMembersQuotesRequestBitmap` 只保留字段位 0 至 127，末四字节为 `00 filter 00 01`。个股批量报价 `0x122b` 可用全部 160 位。两种动态响应都按服务端返回的完整位图解析。
+- 固定报价的 `BoardStrength` 表示上涨与下跌家数之差，兼容字段 `Unknown23` 和 `Zero17` 也返回这个有符号数值。`StockTagFlags`、`PreIOPV`、`MainNetAmount` 分别对应旧字段 `SomeBitmap`、`PreIPOV`、`UnknownClosePrice`。动态报价同时返回流通股本和昨 IOPV 时，`float_shares` 保留流通股本，昨 IOPV 用 `pre_iopv` 读取。
+- `MACRecentIndicator` 解读 `recent_indicator` 的 27 种整数编码，原始类型是 `float64`。可用 `DisplayName()`、`Polarity()`、`IsBull()` 和 `IsBear()` 获取名称与分类。`MACChangeUpType` 解读 `change_up_type` 的 17 种封板状态，原始类型是 `int32`。`HasTouchedUp()` 将近涨停计为触碰涨停，`HasTouchedDown()` 将近跌停计为触碰跌停。参见 [个股批量报价示例](examples/mac_symbol_quotes/main.go)。
+
+### 异动字段
+
+`StockUnusual` 和 `MACMarketMonitor` 返回 `V1`、`V2`、`V3`、`V4` 和 `Flag`。大单托盘的 `V4` 按小端无符号 32 位整数解码。主站返回 `uint32`，MAC 沿用 `float64`，可精确表示该整数。涨跌停事件的两个浮点数从子类型字节后读取。
+
 <a id="api"></a>
 ## API 速览
 
 ### 高阶统一入口
 
+- 按日期下载未复权 K 线可用 `StockHistoryKLine`、`ExHistoryKLine` 和 `GoodsHistoryKLine`，详见[历史原始 K 线](#按日期下载历史原始-k-线)。
+
 - `StockQuotesDetail`、`StockQuotesList`、`StockQuotes` 会按证券列表里的 `DecimalPoint` 尽力修正非 2 位小数价格，并在可获取到流通股本时补齐 `Turnover`。
-- 上述行情、`StockVolumeProfile` 和 `StockIndexInfo` 的 `ServerTime` 表示主站快照的更新时间，精确到秒。为兼容原有格式，秒后保留 `.000`，时间缺失时返回 `00:00:00.000`。
+- 上述行情、`StockVolumeProfile` 和 `StockIndexInfo` 的 `ServerTime` 表示主站快照的更新时间，可能晚于 15:30，不能据此判定发生了成交。精度为秒，保留原格式的 `.000`，时间缺失时返回 `00:00:00.000`。
 - 主行情：`StockCount`, `StockList`, `StockQuotesDetail`, `StockKLine`, `StockTickChart`, `StockIndexInfo`, `StockIndexMomentum`, `StockChartSampling`, `StockAuction`, `StockTopBoard`, `StockUnusual`, `StockVolumeProfile`, `StockHistoryOrders`, `StockHistoryTransaction`, `StockF10`
 - 扩展市场：`ExCount`, `ExList`, `ExQuote`, `ExQuotes`, `ExKLine`, `ExTickChart`, `ExHistoryTransaction`, `ExTable`
 - 商品语义：`GoodsCount`, `GoodsCategoryList`, `GoodsList`, `GoodsVarieties`, `GoodsQuote`, `GoodsQuotes`, `GoodsQuotesList`, `GoodsKLine`, `GoodsTickChart`, `GoodsChartSampling`, `GoodsHistoryTransaction`
-- MAC：`MACBoardList`, `MACBoardMembers`, `MACBoardMembersWithSort`, `MACBoardMembersQuotes`, `MACBoardMembersQuotesWithSort`, `MACBoardMembersQuotesDynamic`, `MACBoardMembersQuotesDynamicWithFilter`, `MACSymbolQuotes`, `MACQuotes`, `MACQuotesWithDate`, `MACTransactions`, `MACTransactionsWithDate`, `MACAuction`, `MACTickCharts`, `MACSymbolInfo`, `MACCapitalFlow`, `MACFileList`, `MACDownloadFullFile`, `MACMarketMonitor`, `MACSymbolBelongBoard`, `MACSymbolBars`；`MACSymbolBars` 会基于返回的流通股本字段尽力补齐 `Turnover`。
+- MAC：`MACBoardList`, `MACBoardMembers`, `MACBoardMembersWithSort`, `MACBoardMembersWithFilter`, `MACBoardMembersQuotes`, `MACBoardMembersQuotesWithSort`, `MACBoardMembersQuotesWithFilter`, `MACBoardMembersQuotesDynamic`, `MACBoardMembersQuotesDynamicWithFilter`, `MACSymbolQuotes`, `MACQuotes`, `MACQuotesWithDate`, `MACTransactions`, `MACTransactionsWithDate`, `MACAuction`, `MACTickCharts`, `MACSymbolInfo`, `MACCapitalFlow`, `MACFileList`, `MACDownloadFullFile`, `MACMarketMonitor`, `MACSymbolBelongBoard`, `MACSymbolBars`；`MACSymbolBars` 会基于返回的流通股本字段尽力补齐 `Turnover`。
 
 ### 常用底层接口
 
 - 主行情：`GetSecurityCount`, `GetSecurityListRange`, `GetQuotesDetail`, `GetIndexInfo`, `GetIndexMomentum`, `GetVolumeProfile`, `GetMinuteTimeData`, `GetAuction`, `GetTopBoard`, `GetUnusual`, `GetTransactionData`, `GetHistoryOrders`
 - F10/文件：`GetCompanyCategories`, `GetCompanyContent`, `GetFinanceInfo`, `GetXDXRInfo`, `DownloadFile`, `GetBlockFile`
 - 扩展市场：`ExGetCategoryList`, `ExGetQuotesList`, `ExGetQuote`, `ExGetChartSampling`, `ExGetFileMeta`, `ExDownloadFile`
-- MAC：`GetMACBoardCount`, `GetMACBoardList`, `GetMACBoardMembers`, `GetMACBoardMembersQuotes`, `GetMACBoardMembersQuotesDynamic`, `GetMACBoardMembersQuotesDynamicWithFilter`, `GetMACSymbolQuotes`, `GetMACQuotes`, `GetMACQuotesWithDate`, `GetMACTransactions`, `GetMACTransactionsWithDate`, `GetMACAuction`, `GetMACTickCharts`, `GetMACSymbolInfo`, `GetMACCapitalFlow`, `GetMACFileList`, `GetMACFileDownload`, `GetMACMarketMonitor`, `GetMACSymbolBelongBoard`, `GetMACSymbolBars`
+- MAC：`GetMACBoardCount`, `GetMACBoardList`, `GetMACBoardMembers`, `GetMACBoardMembersWithFilter`, `GetMACBoardMembersQuotes`, `GetMACBoardMembersQuotesWithFilter`, `GetMACBoardMembersQuotesDynamic`, `GetMACBoardMembersQuotesDynamicWithFilter`, `GetMACSymbolQuotes`, `GetMACQuotes`, `GetMACQuotesWithDate`, `GetMACTransactions`, `GetMACTransactionsWithDate`, `GetMACAuction`, `GetMACTickCharts`, `GetMACSymbolInfo`, `GetMACCapitalFlow`, `GetMACFileList`, `GetMACFileDownload`, `GetMACMarketMonitor`, `GetMACSymbolBelongBoard`, `GetMACSymbolBars`
 
 ### 地址池与测速
 
@@ -712,16 +774,16 @@ Web Viewer 中的 ICFQS HTTP 原始接口已按 `主题投资`、`行情`、`龙
 #### MAC 协议
 
 - `NewMAC`, `NewMACEx`, `ConnectMAC`
-- `GetMACBoardCount`, `GetMACBoardList`, `GetMACBoardMembers`, `GetMACBoardMembersQuotes`, `GetMACBoardMembersQuotesDynamic`, `GetMACBoardMembersQuotesDynamicWithFilter`, `GetMACSymbolQuotes`, `GetMACQuotes`, `GetMACQuotesWithDate`, `GetMACTransactions`, `GetMACTransactionsWithDate`, `GetMACAuction`, `GetMACTickCharts`, `GetMACSymbolInfo`, `GetMACCapitalFlow`, `GetMACServerInfo`, `GetMACKLineOffset`, `GetMACFileList`, `GetMACFileDownload`, `GetMACMarketMonitor`
+- `GetMACBoardCount`, `GetMACBoardList`, `GetMACBoardMembers`, `GetMACBoardMembersWithFilter`, `GetMACBoardMembersQuotes`, `GetMACBoardMembersQuotesWithFilter`, `GetMACBoardMembersQuotesDynamic`, `GetMACBoardMembersQuotesDynamicWithFilter`, `GetMACSymbolQuotes`, `GetMACQuotes`, `GetMACQuotesWithDate`, `GetMACTransactions`, `GetMACTransactionsWithDate`, `GetMACAuction`, `GetMACTickCharts`, `GetMACSymbolInfo`, `GetMACCapitalFlow`, `GetMACServerInfo`, `GetMACKLineOffset`, `GetMACFileList`, `GetMACFileDownload`, `GetMACMarketMonitor`
 - `GetMACSymbolBelongBoard`, `GetMACSymbolBars`
-- `MACBoardCount`, `MACBoardList`, `MACBoardMembers`, `MACBoardMembersWithSort`, `MACBoardMembersQuotes`, `MACBoardMembersQuotesWithSort`, `MACBoardMembersQuotesDynamic`, `MACBoardMembersQuotesDynamicWithFilter`, `MACSymbolQuotes`, `MACQuotes`, `MACQuotesWithDate`, `MACTransactions`, `MACTransactionsWithDate`, `MACAuction`, `MACTickCharts`, `MACSymbolInfo`, `MACCapitalFlow`, `MACServerInfo`, `MACKLineOffset`, `MACFileList`, `MACDownloadFullFile`, `MACMarketMonitor`
+- `MACBoardCount`, `MACBoardList`, `MACBoardMembers`, `MACBoardMembersWithSort`, `MACBoardMembersWithFilter`, `MACBoardMembersQuotes`, `MACBoardMembersQuotesWithSort`, `MACBoardMembersQuotesWithFilter`, `MACBoardMembersQuotesDynamic`, `MACBoardMembersQuotesDynamicWithFilter`, `MACSymbolQuotes`, `MACQuotes`, `MACQuotesWithDate`, `MACTransactions`, `MACTransactionsWithDate`, `MACAuction`, `MACTickCharts`, `MACSymbolInfo`, `MACCapitalFlow`, `MACServerInfo`, `MACKLineOffset`, `MACFileList`, `MACDownloadFullFile`, `MACMarketMonitor`
 - `MACSymbolBelongBoard`, `MACSymbolBars`
 - 位图辅助：`MACFieldBit`, `MACPresetField`, `MACSortType`, `MACSortOrder`, `MACFilterType`, `MACFieldBitmap`, `MACFilterFlags`, `MACBoardMembersQuotesRequestBitmap`, `DefaultMACBoardMembersQuotesFieldBitmap`, `FullMACBoardMembersQuotesFieldBitmap`, `MACBoardMembersQuotesFieldBitmapFromBits`, `DefaultMACSymbolQuotesFieldBitmap`, `FullMACSymbolQuotesFieldBitmap`, `MACSymbolQuotesFieldBitmapFromBits`
 
 #### ICFQS HTTP
 
 - `NewICFQS`, `NewICFQSHot`, `WithICFQSAddress`, `WithICFQSTimeout`, `ICFQSHosts`, `ICFQSHostAddresses`
-- `PostTQL`, `PostJSON`, `ICFQSFormatTables`
+- `PostTQL`, `PostJSON`, `ICFQSFormatTables`, `ICFQSFormatQuotes`
 - `ICFQSTopicListRaw`, `ICFQSSearchTopicsRaw`, `ICFQSNewTopicsRaw`, `ICFQSHotTopicsRaw`, `ICFQSEventsRaw`, `ICFQSTopTopicsRaw`, `ICFQSTopicDetailRaw`, `ICFQSTopicKLineRaw`, `ICFQSTopicStocksRaw`
 - `ICFQSTopicQuotesRaw`, `ICFQSTopicRotationRaw`, `ICFQSQuotesBatchRaw`
 - `ICFQSLHBDetailRaw`, `ICFQSYYBDetailRaw`, `ICFQSYZDetailRaw`, `ICFQSMRFPRaw`, `ICFQSMRFPLatestDateRaw`

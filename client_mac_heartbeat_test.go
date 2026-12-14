@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"io"
 	"net"
+	"slices"
 	"testing"
 
 	"github.com/bensema/gotdx/proto"
@@ -13,6 +14,26 @@ import (
 // heartbeatBody 用于 KMSG_HEARTBEAT，infoBody 用于 KMSG_MACSERVERINFO；
 // 传 nil 时返回空负载，用于模拟不支持对应协议。
 func fakeMACHeartbeatServer(t *testing.T, heartbeatBody, infoBody []byte) (addr string, stop func()) {
+	t.Helper()
+	return fakeMACServer(t, func(method uint16, _ []byte) []byte {
+		body := []byte(nil)
+		switch method {
+		case proto.KMSG_HEARTBEAT:
+			body = heartbeatBody
+		case proto.KMSG_MACSERVERINFO:
+			body = infoBody
+		case proto.KMSG_MACQUOTES:
+			// 35 字节头部 + 1 个分时点 + 120 字节 summary。
+			body = make([]byte, 173)
+			binary.LittleEndian.PutUint32(body[24:28], 20261108)
+			binary.LittleEndian.PutUint32(body[29:33], 0x41200000) // 10.0f
+			body[33] = 1                                           // 1 个分时点
+		}
+		return body
+	})
+}
+
+func fakeMACServer(t *testing.T, respond func(uint16, []byte) []byte) (addr string, stop func()) {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -38,22 +59,11 @@ func fakeMACHeartbeatServer(t *testing.T, heartbeatBody, infoBody []byte) (addr 
 					if pkgLen > 2 {
 						payloadLen = int(pkgLen - 2)
 					}
-					if _, err := io.ReadFull(conn, make([]byte, payloadLen)); err != nil {
+					payload := make([]byte, payloadLen)
+					if _, err := io.ReadFull(conn, payload); err != nil {
 						return
 					}
-					body := []byte(nil)
-					switch method {
-					case proto.KMSG_HEARTBEAT:
-						body = heartbeatBody
-					case proto.KMSG_MACSERVERINFO:
-						body = infoBody
-					case proto.KMSG_MACQUOTES:
-						// 35 字节头部 + 1 个分时点 + 120 字节 summary。
-						body = make([]byte, 173)
-						binary.LittleEndian.PutUint32(body[24:28], 20261108)
-						binary.LittleEndian.PutUint32(body[29:33], 0x41200000) // 10.0f
-						body[33] = 1                                           // 1 个分时点
-					}
+					body := respond(method, payload)
 					if _, err := conn.Write(append(fakeRespHeader(seq, method, uint16(len(body))), body...)); err != nil {
 						return
 					}
@@ -162,7 +172,8 @@ func TestMACHeartbeatDiscardsClosedConnection(t *testing.T) {
 
 	client.mu.Lock()
 	defer client.mu.Unlock()
-	if len(client.pool) != 0 {
-		t.Fatalf("closed MAC connection should be discarded, got pool=%d", len(client.pool))
+	// 后台可能已补建新连接，只检查原连接是否被移除。
+	if slices.Contains(client.pool, pc) {
+		t.Fatal("closed MAC connection still in pool after heartbeat")
 	}
 }

@@ -270,10 +270,11 @@ func (obj *MACTickCharts) Response() *MACTickChartsReply {
 //
 // 参数 `raw` 为打包日期整数（YYYYMMDD）；返回值格式为 `2006-01-02`。
 func formatMACDate(raw uint32) string {
-	year := int(raw / 10000)
-	month := int((raw % 10000) / 100)
-	day := int(raw % 100)
-	return time.Date(year, time.Month(month), day, 0, 0, 0, 0, time.Local).Format("2006-01-02")
+	date, err := parseYMD(raw)
+	if err != nil {
+		return ""
+	}
+	return date.Format(time.DateOnly)
 }
 
 // newMACTickChartDay 按交易日序号从头部日期与昨收数组取出对应值，构造空的日分时容器；

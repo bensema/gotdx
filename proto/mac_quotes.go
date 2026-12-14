@@ -159,8 +159,8 @@ func (obj *MACQuotes) ParseResponse(header *RespHeader, data []byte) error {
 		pos += 18
 	}
 
-	// 汇总行情段至少需要 109 字节，长度不足则报错，防止后续固定偏移切片越界。
-	if pos+109 > len(data) {
+	// 汇总行情段至少需要 120 字节，长度不足则报错，防止后续固定偏移切片越界。
+	if pos+120 > len(data) {
 		return fmt.Errorf("invalid mac quotes summary length: %d", len(data)-pos)
 	}
 
@@ -200,13 +200,14 @@ func (obj *MACQuotes) Response() *MACQuotesReply {
 // formatMACQuoteDateTime 将打包日期与打包时间两个整数拆分，组合为本地时间。
 //
 // 参数 `dateRaw` 为打包日期整数（YYYYMMDD），`timeRaw` 为打包时间整数（HHMMSS）；
-// 返回值为本地时区组合后的时间。
+// 返回值为本地时区组合后的时间；缺失日期或无效时刻返回零值。
 func formatMACQuoteDateTime(dateRaw uint32, timeRaw uint32) time.Time {
-	year := int(dateRaw / 10000)
-	month := int((dateRaw % 10000) / 100)
-	day := int(dateRaw % 100)
 	hour := int(timeRaw / 10000)
 	minute := int((timeRaw % 10000) / 100)
 	second := int(timeRaw % 100)
-	return time.Date(year, time.Month(month), day, hour, minute, second, 0, time.Local)
+	date, err := parseYMD(dateRaw)
+	if err != nil || hour >= 24 || minute >= 60 || second >= 60 {
+		return time.Time{}
+	}
+	return time.Date(date.Year(), date.Month(), date.Day(), hour, minute, second, 0, time.Local)
 }

@@ -183,9 +183,9 @@ func (obj *GetSecurityBars) ParseResponse(header *RespHeader, data []byte) error
 		bar.RisePrice = bar.GetRisePrice()
 
 		if pos+4 <= len(data) {
-			// 探测末尾 4 字节：若无法按日期解码，则视为指数类 K 线的上涨/下跌家数。
+			// 涨跌家数有时也能解成日期，但下一根 K 线不会回退到更早年份。
 			tryDateNum := binary.LittleEndian.Uint32(data[pos : pos+4])
-			if _, ok := decodeDateNum(obj.request.Category, tryDateNum, false); !ok {
+			if next, ok := decodeDateNum(obj.request.Category, tryDateNum, false); !ok || next.Year() < dateTime.Year() || index+1 == obj.reply.Count {
 				bar.UpCount = binary.LittleEndian.Uint16(data[pos : pos+2])
 				bar.DownCount = binary.LittleEndian.Uint16(data[pos+2 : pos+4])
 				pos += 4

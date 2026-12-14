@@ -62,6 +62,7 @@ const (
 	KMSG_HISTORYORDERS          = 0x0fb4 // 历史委托
 	KMSG_TRANSACTIONDATA        = 0x0fc5 // 分笔成交信息
 	KMSG_TRANSACTIONDATA_TRANS  = 0x0fc6 // 分笔成交信息（带方向）
+	KMSG_HISTORYKLINE           = 0x0fcd // 主站按日期下载历史原始 K 线
 	KMSG_TODOFDE                = 0x0fde // 未知协议，语义待确认
 	KMSG_XDXRINFO               = 0x000f // 除权除息信息
 	KMSG_EXLOGIN                = 0x2454 // 扩展市场登录
@@ -72,6 +73,7 @@ const (
 	KMSG_EXLIST_EXTRA           = 0x23f6 // 扩展市场试验列表
 	KMSG_EXKLINE                = 0x23ff // 扩展市场 K 线
 	KMSG_EXHISTORYTRANSACTION   = 0x2412 // 扩展市场历史成交
+	KMSG_EXHISTORYKLINE         = 0x2417 // 扩展市场按日期下载历史原始 K 线
 	KMSG_EXTABLE                = 0x2422 // 扩展市场表格
 	KMSG_EXTABLEDETAIL          = 0x2423 // 扩展市场详细表格
 	KMSG_EXFILEMETA             = 0x2458 // 扩展市场文件元信息
@@ -290,10 +292,9 @@ func gettime(b []byte, pos *int) (h uint16, m uint16) {
 	if *pos < 0 || *pos+2 > len(b) {
 		return 0, 0
 	}
-	var sec uint16
-	binary.Read(bytes.NewBuffer(b[*pos:*pos+2]), binary.LittleEndian, &sec)
-	h = sec / 60
-	m = sec % 60
+	minutes := binary.LittleEndian.Uint16(b[*pos : *pos+2])
+	h = minutes / 60 % 24
+	m = minutes % 60
 	(*pos) += 2
 	return
 }
@@ -311,11 +312,11 @@ func getfloat32(b []byte, pos *int) float64 {
 	return float64(value)
 }
 
-// DecodeSecond 把自 2004-01-01 本地纪元起经过的秒数换算为本地时间，用于秒级周期行情时间戳。
+// DecodeSecond 把自 2003-12-31 零点起经过的秒数换算为本地时间，用于秒级周期行情时间戳。
 //
 // 参数 `num` 为服务端给出的相对纪元秒数，不直接传递年月日；返回换算后的本地时间。
 func DecodeSecond(num uint32) time.Time {
-	epoch := time.Date(2004, 1, 0, 0, 0, 0, 0, time.Local)
+	epoch := time.Date(2003, 12, 31, 0, 0, 0, 0, time.Local)
 	return epoch.Add(time.Duration(num) * time.Second)
 }
 
@@ -350,6 +351,9 @@ func decodeDateNum(category uint16, num uint32, index bool) (time.Time, bool) {
 	}
 
 	if isSecond {
+		if num == 0 {
+			return time.Time{}, false
+		}
 		return DecodeSecond(num), true
 	}
 	// 历史脏数据曾出现离谱年份，先卡年份区间再解析月日。校验对所有调用路径
@@ -367,7 +371,9 @@ func decodeDateNum(category uint16, num uint32, index bool) (time.Time, bool) {
 	}
 
 	t := time.Date(year, time.Month(month), day, hour, minute, second, 0, time.Local)
-
+	if t.Day() != day {
+		return time.Time{}, false
+	}
 	return t, true
 }
 

@@ -117,6 +117,9 @@ func (obj *GetTransactionData) ParseResponse(header *RespHeader, data []byte) er
 	lastprice := 0
 	for index := uint16(0); index < obj.reply.Count; index++ {
 		ele := TransactionData{}
+		if len(data)-pos < 7 {
+			return fmt.Errorf("invalid transaction item %d", index)
+		}
 		// 时间为自当日零点起的分钟数，`gettime` 拆分为小时与分钟并推进 2 字节。
 		hour, minute := gettime(data, &pos)
 		ele.Time = fmt.Sprintf("%02d:%02d", hour, minute)

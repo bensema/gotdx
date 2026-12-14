@@ -137,10 +137,7 @@ func (obj *MACSymbolQuotes) ParseResponse(header *RespHeader, data []byte) error
 		for _, field := range obj.reply.ActiveFields {
 			raw := row[fieldPos : fieldPos+4]
 			value := decodeMACDynamicValue(field.Format, raw)
-			item.Values[field.Name] = value
-			for _, alias := range field.Aliases {
-				item.Values[alias] = value
-			}
+			field.setValue(item.Values, value)
 			fieldPos += 4
 		}
 		obj.reply.Stocks = append(obj.reply.Stocks, item)

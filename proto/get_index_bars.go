@@ -126,7 +126,13 @@ func (obj *GetIndexBars) ParseResponse(header *RespHeader, data []byte) error {
 	var last int
 	for index := uint16(0); index < obj.reply.Count; index++ {
 		// 前 4 字节按当前周期类别解码为 K 线时间。
+		if len(data) < 4 {
+			return errors.New("指数 K 线时间数据不足")
+		}
 		dateTime := GetTime([4]byte(data[:4]), obj.request.Category)
+		if dateTime.IsZero() {
+			return errors.New("无效的指数 K 线时间")
+		}
 		bar := IndexBar{
 			DateTime: dateTime,
 			Year:     dateTime.Year(),
@@ -154,6 +160,9 @@ func (obj *GetIndexBars) ParseResponse(header *RespHeader, data []byte) error {
 		last = close
 
 		// 4 字节原始成交量，先按协议口径还原。
+		if len(data) < 12 {
+			return errors.New("指数 K 线量额或涨跌家数数据不足")
+		}
 		bar.Vol = getVolume(Uint32(data[:4]))
 		data = data[4:]
 
@@ -183,8 +192,9 @@ func (obj *GetIndexBars) ParseResponse(header *RespHeader, data []byte) error {
 		}
 		obj.reply.List = append(obj.reply.List, bar)
 	}
-	// 修正当天下午 13:00 被错映射为 11:30 的 K 线时间。
-	obj.reply.List = FixKlineTimeIndexBar(obj.reply.List)
+	if obj.request.Category != types.KLINE_TYPE_SECONDS {
+		obj.reply.List = FixKlineTimeIndexBar(obj.reply.List)
+	}
 	// 结果条数扣除开头被舍弃的那一根；服务器可能返回 0 条（该周期无数据），
 	// 避免无符号下溢成 65535 导致判空失效。
 	if obj.reply.Count > 0 {
@@ -227,7 +237,7 @@ func (obj *GetIndexBars) Response() *GetIndexBarsReply {
 //
 // 参数 `ks` 为待修正的 K 线切片，函数在原切片上原地改写时间并返回同一切片；
 // 空切片直接原样返回。服务端下午开盘首根分钟 K 线存在时间错位，
-// 本函数把落在 13:00 的记录改写为 11:30。
+// 仅在此前缺少午间收盘记录时，把 13:00 改写为 11:30。
 func FixKlineTimeIndexBar(ks []IndexBar) []IndexBar {
 	if len(ks) == 0 {
 		return ks
@@ -241,15 +251,16 @@ func FixKlineTimeIndexBar(ks []IndexBar) []IndexBar {
 		return ks
 	}
 	// 只取末尾最多 120 根进行检查，避免全量遍历。
-	ls := ks
-	if len(ls) >= 120 {
-		ls = ls[len(ls)-120:]
-	}
-	for i, v := range ls {
-		// 被错标为 13:00 的记录，回写为午间收盘 11:30。
-		if v.DateTime.Unix() == node1.Unix() {
-			ls[i].DateTime = time.Date(now.Year(), now.Month(), now.Day(), 11, 30, 0, 0, now.Location())
+	morning := time.Date(now.Year(), now.Month(), now.Day(), 11, 30, 0, 0, now.Location())
+	for i := len(ks) - 1; i >= 0 && i >= len(ks)-120; i-- {
+		if !ks[i].DateTime.Equal(node1) {
+			continue
 		}
+		if i == 0 || ks[i-1].DateTime.Before(morning) {
+			ks[i].DateTime = morning
+			ks[i].Hour, ks[i].Minute = 11, 30
+		}
+		break
 	}
 	return ks
 }

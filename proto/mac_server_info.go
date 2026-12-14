@@ -179,7 +179,7 @@ func formatMACSessionTime(minutes uint16) string {
 //
 // 参数 `raw` 为打包日期整数（YYYYMMDD）；返回值格式为 `YYYY-MM-DD`。
 func formatMACServerDate(raw uint32) string {
-	return fmt.Sprintf("%04d-%02d-%02d", raw/10000, (raw%10000)/100, raw%100)
+	return formatMACDate(raw)
 }
 
 // Response 返回解码完成的服务端信息响应；未调用 ParseResponse 前内容为零值。

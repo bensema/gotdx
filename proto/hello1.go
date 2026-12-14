@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
-	"time"
 )
 
 // Hello1 表示主站首次握手协议，负责构造握手请求、解析服务端时间与站点信息并对外提供结果。
@@ -90,16 +89,7 @@ func (obj *Hello1) ParseResponse(header *RespHeader, data []byte) error {
 	hour := int(data[6])
 	second := int(data[8])
 
-	obj.reply.DateTime = time.Date(
-		int(year),
-		time.Month(month),
-		day,
-		hour,
-		minute,
-		second,
-		0,
-		time.Local,
-	).Format("2006-01-02 15:04:05")
+	obj.reply.DateTime = formatLoginClock(int(year), month, day, hour, minute, second)
 	// 以下文本段均为固定偏移定长字段，按 GBK 解码：名称第六十七至八十八字节，
 	// 网址第八十九至一百五十二字节，类别第一百五十九至一百八十八字节。
 	obj.reply.ServerName = Utf8ToGbk(data[67:89])

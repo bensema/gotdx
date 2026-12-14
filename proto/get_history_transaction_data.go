@@ -121,6 +121,9 @@ func (obj *GetHistoryTransactionData) ParseResponse(header *RespHeader, data []b
 	lastprice := 0
 	for index := uint16(0); index < obj.reply.Count; index++ {
 		ele := HistoryTransactionData{}
+		if len(data)-pos < 6 {
+			return fmt.Errorf("invalid history transaction item %d", index)
+		}
 		// 读取编码的时分，与请求日期拼接为本地时间。
 		hour, minute := gettime(data, &pos)
 		nowDate := fmt.Sprintf("%d", obj.request.Date)

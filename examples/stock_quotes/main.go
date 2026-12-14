@@ -23,8 +23,22 @@ func main() {
 		log.Fatalln(err)
 	}
 
+	// ServerTime 是主站更新时间，盘后也会变化。最后成交取自独立的逐笔接口。
+	mac := exampleutil.NewMACClient()
+	defer mac.Disconnect()
 	for _, item := range items {
-		log.Printf("%s %s price=%.2f open=%.2f high=%.2f low=%.2f vol=%d turnover=%.2f%%",
-			item.Code, item.ServerTime, item.Price, item.Open, item.High, item.Low, item.Vol, item.Turnover)
+		lastTrade := "无记录"
+		trades, err := mac.MACTransactions(item.Market, item.Code, 0, 1)
+		if err != nil {
+			log.Printf("%s 逐笔查询失败 %v", item.Code, err)
+		} else if len(trades) > 0 {
+			last := trades[len(trades)-1]
+			lastTrade = last.Time
+			if !last.Datetime.IsZero() {
+				lastTrade = last.Datetime.Format("2006-01-02 15:04:05")
+			}
+		}
+		log.Printf("%s 最后成交=%s 快照更新=%s 现价=%.2f 今开=%.2f 最高=%.2f 最低=%.2f 成交量=%d手 换手率=%.2f%%",
+			item.Code, lastTrade, item.ServerTime, item.Price, item.Open, item.High, item.Low, item.Vol, item.Turnover)
 	}
 }

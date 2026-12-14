@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"time"
+
+	"github.com/bensema/gotdx/types"
 )
 
 // ExGetKLine 表示扩展市场 K 线查询协议，串联请求构造、报文编码、响应解码与结果获取。
@@ -95,6 +97,16 @@ func (obj *ExGetKLine) BuildRequest() ([]byte, error) {
 	return buildExRequest(KMSG_EXKLINE, payload.Bytes())
 }
 
+// 扩展站的美股日内 K 线以晚间开盘交易日编码，凌晨的自然日期在次日。
+// 按日期下载的原始 K 线单独解码，保留报文交易日。
+func decodeExBarTime(market uint8, period uint16, raw uint32) (time.Time, bool) {
+	t, ok := decodeDateNum(period, raw, false)
+	if ok && market == types.ExCategoryUSStock && t.Hour() < 6 {
+		t = t.AddDate(0, 0, 1)
+	}
+	return t, ok
+}
+
 // ParseResponse 从服务端响应字节流解码 K 线列表并填充响应。
 //
 // 参数 `header` 为协议响应头，`data` 为服务端返回的原始响应字节流；响应头部不足 20 字节、日期编号
@@ -125,7 +137,7 @@ func (obj *ExGetKLine) ParseResponse(header *RespHeader, data []byte) error {
 		}
 		dateNum := binary.LittleEndian.Uint32(data[pos : pos+4])
 		// 日期编号按周期类型解码为时间戳，解码失败直接终止解析。
-		ts, ok := decodeDateNum(obj.reply.Period, dateNum, false)
+		ts, ok := decodeExBarTime(obj.reply.Category, obj.reply.Period, dateNum)
 		if !ok {
 			return fmt.Errorf("invalid ex kline datetime: %d", dateNum)
 		}
@@ -280,7 +292,7 @@ func (obj *ExGetHistoryTransaction) ParseResponse(header *RespHeader, data []byt
 	obj.reply.Name = Utf8ToGbk(data[1:40])
 	// 日期编号为 `YYYYMMDD` 整数，拆分后格式化为 `YYYY-MM-DD`。
 	dateRaw := binary.LittleEndian.Uint32(data[40:44])
-	obj.reply.Date = fmt.Sprintf("%04d-%02d-%02d", dateRaw/10000, (dateRaw%10000)/100, dateRaw%100)
+	obj.reply.Date = formatMarketYMD(dateRaw)
 	obj.reply.StartPrice = float64(math.Float32frombits(binary.LittleEndian.Uint32(data[44:48])))
 	obj.reply.Count = binary.LittleEndian.Uint16(data[56:58])
 	// 成交条目区起始偏移。

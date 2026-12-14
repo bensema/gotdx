@@ -1,7 +1,9 @@
 package gotdx
 
 import (
+	"encoding/binary"
 	"encoding/json"
+	"math"
 	"testing"
 	"time"
 
@@ -74,6 +76,47 @@ func TestNewMACExUsesMacExAddressAsPrimary(t *testing.T) {
 	}
 	if client.opt.MacExTCPAddress != "4.4.4.4:7727" {
 		t.Fatalf("unexpected mac ex tcp address: %q", client.opt.MacExTCPAddress)
+	}
+}
+
+// 主站和 MAC 报价使用手，K 线使用股，财务接口的流通股本以万股返回。
+func TestTurnoverFinanceUnits(t *testing.T) {
+	addr, stop := fakeMACServer(t, func(method uint16, payload []byte) []byte {
+		switch method {
+		case proto.KMSG_CMD1:
+			return fakeHello1Body()
+		case proto.KMSG_FINANCEINFO:
+			body := make([]byte, 256)
+			body[0] = 1
+			copy(body[3:9], "000001")
+			binary.LittleEndian.PutUint32(body[9:13], math.Float32bits(1940568.5))
+			return body
+		}
+		return nil
+	})
+	defer stop()
+	c := New(WithTCPAddress(addr), WithTCPAddressPool(), WithPoolSize(1), WithTimeoutSec(2))
+	if _, err := c.Connect(); err != nil {
+		t.Fatal(err)
+	}
+	defer c.Disconnect()
+	key := stockKey{Market: types.MarketSZ.Uint8(), Code: "000001"}
+	shares := c.loadFloatSharesMap(c, []stockKey{key})
+	quotes := []proto.SecurityQuote{{Market: key.Market, Code: key.Code, Vol: 1946068}}
+	list := []proto.QuoteListItem{{Market: key.Market, Code: key.Code, Vol: 1946068}}
+	profile := &proto.GetVolumeProfileReply{Vol: 1946068}
+	bars := []proto.SecurityBar{{Vol: 194606880}}
+	applyTurnoverToSecurityQuotes(quotes, shares)
+	applyTurnoverToQuoteList(list, shares)
+	applyTurnoverToVolumeProfile(profile, shares[key])
+	applyTurnoverToBars(bars, shares[key])
+	for name, got := range map[string]float64{
+		"detail": quotes[0].Turnover, "list": list[0].Turnover,
+		"profile": profile.Turnover, "bar": bars[0].Turnover,
+	} {
+		if got != 1.00 {
+			t.Errorf("%s turnover = %.2f%%, want 1.00%%", name, got)
+		}
 	}
 }
 
@@ -203,7 +246,7 @@ func TestBuild930SecurityBarPopulatesYMDFields(t *testing.T) {
 	if bar.Open != 10.1 || bar.High != 10.1 || bar.Low != 10.1 || bar.Close != 10.1 {
 		t.Fatalf("unexpected OHLC: %+v", bar)
 	}
-	if bar.PreClose != 10.0 || bar.Vol != 25 || bar.Amount != 25250 {
+	if bar.PreClose != 10.0 || bar.Vol != 2500 || bar.Amount != 25250 {
 		t.Fatalf("unexpected volume/amount/preclose: %+v", bar)
 	}
 	if _, err := json.Marshal(bar); err != nil {

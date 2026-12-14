@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 )
 
@@ -104,5 +105,35 @@ func TestICFQSFormatTablesUsesColDes(t *testing.T) {
 	tables := ICFQSFormatTables(raw)
 	if len(tables) != 1 || tables[0].Rows[0]["rq"] != "2026-07-04" || tables[0].Rows[0]["code"] != "000001" {
 		t.Fatalf("unexpected tables: %#v", tables)
+	}
+}
+
+func TestICFQSFormatQuotes(t *testing.T) {
+	head := map[string]any{"ItemHead": []any{"NOW", "Code"}}
+	items := []any{map[string]any{"Item": []any{12.34}}}
+	quotes := map[string]any{
+		"ColDes":  []any{map[string]any{"Name": "NOW"}, map[string]any{"Name": "Code"}},
+		"Content": []any{[]any{12.34}},
+	}
+	meta := map[string]any{"ColName": []any{"total"}, "Content": []any{[]any{1}}}
+	for name, raw := range map[string]map[string]any{
+		"list first": {"ListHead": head, "ListItem": items, "ResultSets": []any{meta}},
+		"lower":      {"listhead": head, "listitem": items},
+		"camel":      {"listHead": head, "listItem": items},
+		"mixed":      {"ListHead": head, "ListItem": []any{}, "listItem": items},
+		"single":     {"ResultSets": []any{quotes}},
+		"multiple":   {"ListHead": head, "ListItem": []any{}, "ResultSets": []any{meta, quotes}},
+		"tables":     {"tables": []any{true}, "ResultSets": []any{quotes, meta}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			columns, rows := ICFQSFormatQuotes(raw)
+			if !reflect.DeepEqual(columns, []string{"NOW", "Code"}) ||
+				!reflect.DeepEqual(rows, []map[string]any{{"NOW": 12.34, "Code": nil}}) {
+				t.Fatalf("unexpected quotes: columns=%v rows=%v", columns, rows)
+			}
+		})
+	}
+	if columns, rows := ICFQSFormatQuotes(nil); len(columns) != 0 || len(rows) != 0 {
+		t.Fatalf("unexpected empty quotes: columns=%v rows=%v", columns, rows)
 	}
 }

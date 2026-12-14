@@ -16,11 +16,11 @@ func main() {
 	defer client.Disconnect()
 
 	// 市场序列与代码序列按下标一一对应：深市 `000001`、沪市 `600000`；第三参为 20 字节字段位图，
-	// 声明每只标的需要返回哪些动态报价字段，传全零时由服务端使用内置默认位图。
+	// 在常用字段（含股票标签）上增加近日指标和封板状态。
 	reply, err := client.MACSymbolQuotes(
 		[]uint8{types.MarketSZ.Uint8(), types.MarketSH.Uint8()},
 		[]string{"000001", "600000"},
-		gotdx.DefaultMACSymbolQuotesFieldBitmap(),
+		gotdx.MACFieldBitmap(gotdx.MACPresetCommon, gotdx.MACFieldRecentIndicator, gotdx.MACFieldChangeUpType),
 	)
 	if err != nil {
 		log.Fatalln(err)
@@ -40,6 +40,17 @@ func main() {
 			item.Values["turnover"],
 			item.Values["pe_ttm"],
 		)
+		if flags, ok := item.Values["stock_tag_flags"].(uint32); ok {
+			log.Printf("股票标签=%v", gotdx.DecodeMACStockTagFlags(flags))
+		}
+		if code, ok := item.Values["recent_indicator"].(float64); ok && code != 0 && float64(int32(code)) == code {
+			indicator := gotdx.MACRecentIndicator(code)
+			log.Printf("近日指标=%s (%s)", indicator.DisplayName(), indicator.Polarity())
+		}
+		if code, ok := item.Values["change_up_type"].(int32); ok {
+			state := gotdx.MACChangeUpType(code)
+			log.Printf("封板状态=%s 封死涨停=%t 封死跌停=%t", state.DisplayName(), state.IsSealedUp(), state.IsSealedDown())
+		}
 	}
 }
 

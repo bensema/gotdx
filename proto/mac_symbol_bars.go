@@ -252,11 +252,9 @@ func (obj *MACSymbolBars) Response() *MACSymbolBarsReply {
 //
 // 参数 `ymd` 为打包交易日（YYYYMMDD），`seconds` 为当日秒数；返回值为本地时区组合时间。
 func combineMACDateTime(ymd uint32, seconds uint32) time.Time {
-	year := int(ymd / 10000)
-	month := int((ymd % 10000) / 100)
-	day := int(ymd % 100)
-	hours := int(seconds / 3600)
-	minutes := int((seconds % 3600) / 60)
-
-	return time.Date(year, time.Month(month), day, hours, minutes, 0, 0, time.Local)
+	date, err := parseYMD(ymd)
+	if err != nil || seconds >= 86400 {
+		return time.Time{}
+	}
+	return time.Date(date.Year(), date.Month(), date.Day(), int(seconds/3600), int(seconds/60%60), int(seconds%60), 0, time.Local)
 }

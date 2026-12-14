@@ -1,5 +1,7 @@
 package gotdx
 
+import "github.com/bensema/gotdx/proto"
+
 // MACSortType 是 MAC 板块成分榜单的排序字段编号，作为请求的排序字段参数传入，指定结果按
 // 哪一项指标排序；取值为协议约定的排序字段代码，编号定义见 `MACSort*` 常量。取值 0 表示不
 // 指定排序字段，服务端默认回填 14（`MACSortChangePct`，按涨跌幅排序）。
@@ -11,14 +13,16 @@ const (
 	MACSortCode              MACSortType = 0x00  // 按证券代码排序
 	MACSortName              MACSortType = 0x01  // 按证券名称排序
 	MACSortPrice             MACSortType = 0x06  // 按最新价排序
-	MACSortVol               MACSortType = 0x07  // 按成交量排序
-	MACSortAmount            MACSortType = 0x08  // 按成交额排序
+	MACSortBid               MACSortType = 0x07  // 按买一价排序
+	MACSortAsk               MACSortType = 0x08  // 按卖一价排序
+	MACSortVolume            MACSortType = 0x09  // 按成交量排序
 	MACSortTotalAmount       MACSortType = 0x0a  // 按总成交额排序
 	MACSortLastVolume        MACSortType = 0x0b  // 按现量（最新一笔成交量）排序
 	MACSortChange            MACSortType = 0x0c  // 按涨跌额排序
 	MACSortIndustry          MACSortType = 0x0d  // 按所属行业排序
 	MACSortChangePct         MACSortType = 0x0e  // 按涨跌幅排序；排序字段传 0 时服务端默认回填此编号
 	MACSortAmplitudePct      MACSortType = 0x0f  // 按振幅排序
+	MACSortActivity          MACSortType = 0x2f  // 按活跃度排序
 	MACSortShortTurnoverPct  MACSortType = 0xcc  // 按短周期换手率排序
 	MACSortVolSpeedPct       MACSortType = 0xd0  // 按量涨速排序
 	MACSortChange5DPct       MACSortType = 0xd1  // 按近 5 日涨幅排序
@@ -42,6 +46,11 @@ const (
 	MACSortChange1YPct       MACSortType = 0x19d // 按近一年涨幅排序
 	MACSortPETTM             MACSortType = 0x3ee // 按滚动市盈率（PE TTM）排序
 	MACSortPEStatic          MACSortType = 0x3ef // 按静态市盈率排序
+
+	// Deprecated: 保留旧编号 7（买一价）。成交量排序请用 MACSortVolume。
+	MACSortVol MACSortType = MACSortBid
+	// Deprecated: 保留旧编号 8（卖一价）。成交额排序请用 MACSortTotalAmount。
+	MACSortAmount MACSortType = MACSortAsk
 )
 
 // MACSortOrder 是 MAC 板块成分榜单的排序方向编号，作为请求的排序方向参数传入，控制排序结果
@@ -68,7 +77,7 @@ const (
 	MACFilterKCB          MACFilterType = 2   // 排除科创板标的
 	MACFilterST           MACFilterType = 4   // 排除风险警示（ST）标的
 	MACFilterGEM          MACFilterType = 8   // 排除创业板标的
-	MACFilterHKConnect    MACFilterType = 16  // 排除港股通标的
+	MACFilterHKConnect    MACFilterType = 16  // 排除核准制互联互通标的
 	MACFilterBJ           MACFilterType = 32  // 排除北交所标的
 	MACFilterApproval     MACFilterType = 64  // 排除核准制标的
 	MACFilterRegistration MACFilterType = 128 // 排除注册制标的
@@ -87,19 +96,8 @@ func MACFilterFlags(filters ...MACFilterType) uint8 {
 	return flags
 }
 
-// macBoardMembersQuotesControlExtended 是请求位图第 19 字节的扩展控制位，固定置 1，
-// 与动态字段扩展请求配套使用。
-const macBoardMembersQuotesControlExtended byte = 1
-
-// MACBoardMembersQuotesRequestBitmap 在动态字段位图基础上拼装成分股动态字段请求位图：
-// 第 17 字节写入合并后的排除条件掩码，第 19 字节置扩展控制位，其余字段位保持不变。
-//
-// 参数 `fieldBitmap` 为 20 字节动态字段位图；参数 `filters` 为可变长排除条件，可传零个或多个。
-// 入参位图按值复制后修改，不会影响调用方传入的原位图；返回拼装完成的独立位图副本，不返回错误。
+// MACBoardMembersQuotesRequestBitmap 保留前 16 字节的字段选择，末四字节依次写入
+// 0、排除条件、0 和扩展模式 1。个股批量报价可直接使用 MACFieldBitmap 的完整结果。
 func MACBoardMembersQuotesRequestBitmap(fieldBitmap [20]byte, filters ...MACFilterType) [20]byte {
-	// 协议约定第 17 字节存放成分股排除条件的组合掩码。
-	fieldBitmap[17] = MACFilterFlags(filters...)
-	// 第 19 字节按位或置固定扩展控制位，保留该字节上已有的其他位。
-	fieldBitmap[19] |= macBoardMembersQuotesControlExtended
-	return fieldBitmap
+	return proto.MACBoardMembersBitmap(fieldBitmap, MACFilterFlags(filters...))
 }

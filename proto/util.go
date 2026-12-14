@@ -9,7 +9,6 @@ import (
 	"time"
 	"unicode"
 
-	"github.com/bensema/gotdx/types"
 	"github.com/spf13/cast"
 	"golang.org/x/text/encoding/simplifiedchinese"
 	"golang.org/x/text/transform"
@@ -39,32 +38,10 @@ func Utf8ToGbk(text []byte) string {
 // GetTime 按 K 线周期类别解码四字节行情时间戳，返回本地时间。
 //
 // 参数 `data` 为四字节时间戳，`category` 为 K 线周期类别；返回解码后的本地时间。
-// 分钟级周期前两字节为位压缩日期、后两字节为当日累计分钟；日及以上周期四字节为年月日打包值，
-// 没有时分信息，统一取收盘时点。
+// 分钟、秒及日以上周期与普通 K 线共用解码逻辑，非法时间返回零值。
 func GetTime(data [4]byte, category uint16) time.Time {
-	newCategory := cast.ToInt(category)
-	switch newCategory {
-	case types.KLINE_TYPE_EXHQ_1MIN, types.KLINE_TYPE_1MIN, types.KLINE_TYPE_5MIN, types.KLINE_TYPE_15MIN, types.KLINE_TYPE_30MIN, types.KLINE_TYPE_1HOUR:
-
-		// 分钟周期：前两字节为位压缩日期，后两字节为当日累计分钟，均解码。
-		yearMonthDay := Uint16(data[:2])
-		hourMinute := Uint16(data[2:4])
-		year := int(yearMonthDay>>11 + 2004)
-		month := yearMonthDay % 2048 / 100
-		day := int((yearMonthDay % 2048) % 100)
-		hour := int(hourMinute / 60)
-		minute := int(hourMinute % 60)
-		return time.Date(year, time.Month(month), day, hour, minute, 0, 0, time.Local)
-
-	default:
-		// fmt.Println("类型错误", Uint32(data[:4]))
-		// 日及以上周期：四字节为年月日打包整数，无时分信息，统一取收盘时点十五点整。
-		yearMonthDay := Uint32(data[:4])
-		year := int(yearMonthDay / 10000)
-		month := int((yearMonthDay % 10000) / 100)
-		day := int(yearMonthDay % 100)
-		return time.Date(year, time.Month(month), day, 15, 0, 0, 0, time.Local)
-	}
+	t, _ := decodeDateNum(category, binary.LittleEndian.Uint32(data[:]), false)
+	return t
 }
 
 // Uint16 把字节切片解码为十六位无符号整数；切片长度不足时按高位缺失处理。

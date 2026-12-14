@@ -3,6 +3,7 @@ package gotdx
 import (
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 
 	"github.com/bensema/gotdx/proto"
@@ -22,7 +23,7 @@ const (
 	DefaultMACBoardStockPage uint8 = 80
 	// DefaultMACSymbolBarsCount 为 MAC 证券 K 线参考默认请求条数；当前自动分页按 `DefaultMACSymbolBarsPage` 逐页拉取。
 	DefaultMACSymbolBarsCount uint32 = 800
-	// DefaultMACSymbolBarsPage 为 MAC 证券 K 线自动分页的单页默认条数。
+	// DefaultMACSymbolBarsPage 为 MAC 证券 K 线的单页上限，包含一根前收基准。
 	DefaultMACSymbolBarsPage uint16 = 700
 	// DefaultMACTransactionsCount 为分时成交未指定 `count` 时默认拉取的成交记录上限。
 	DefaultMACTransactionsCount uint32 = 1000
@@ -96,12 +97,18 @@ func (client *Client) GetMACBoardList(boardType uint16, start uint16, pageSize u
 // 本页条数；参数 `sortOrder` 为排序方向编号（1 降序、2 升序、0 不指定）。板块符号映射失败或协议
 // 失败时返回 `nil` 与对应错误。
 func (client *Client) GetMACBoardMembers(boardSymbol string, sortType uint16, start uint32, pageSize uint8, sortOrder uint16) (*proto.MACBoardMembersReply, error) {
+	return client.GetMACBoardMembersWithFilter(boardSymbol, sortType, start, pageSize, sortOrder, 0)
+}
+
+// GetMACBoardMembersWithFilter 按排除掩码查询一页板块成分。Total 为过滤后的总数。
+func (client *Client) GetMACBoardMembersWithFilter(boardSymbol string, sortType uint16, start uint32, pageSize uint8, sortOrder uint16, filter uint8) (*proto.MACBoardMembersReply, error) {
 	boardCode, err := protoExchangeBoardCode(boardSymbol)
 	if err != nil {
 		return nil, err
 	}
 	obj := proto.NewMACBoardMembers(&proto.MACBoardMembersRequest{
 		BoardCode: boardCode,
+		Extra:     proto.MACBoardMembersBitmap([20]byte{}, filter),
 		SortType:  sortType,
 		Start:     start,
 		PageSize:  pageSize,
@@ -117,26 +124,33 @@ func (client *Client) GetMACBoardMembers(boardSymbol string, sortType uint16, st
 // 参数 `sortOrder` 为排序方向编号（1 降序、2 升序、0 不指定）。板块符号映射失败或协议失败时返回
 // `nil` 与对应错误。
 func (client *Client) GetMACBoardMembersQuotes(boardSymbol string, sortType uint16, start uint32, pageSize uint8, sortOrder uint8) (*proto.MACBoardMembersQuotesReply, error) {
+	return client.GetMACBoardMembersQuotesWithFilter(boardSymbol, sortType, start, pageSize, sortOrder, 0)
+}
+
+// GetMACBoardMembersQuotesWithFilter 按排除掩码查询一页固定字段的板块成分报价。
+func (client *Client) GetMACBoardMembersQuotesWithFilter(boardSymbol string, sortType uint16, start uint32, pageSize uint8, sortOrder uint8, filter uint8) (*proto.MACBoardMembersQuotesReply, error) {
 	boardCode, err := protoExchangeBoardCode(boardSymbol)
 	if err != nil {
 		return nil, err
 	}
-	obj := proto.NewMACBoardMembersQuotes(&proto.MACBoardMembersQuotesRequest{
+	req := &proto.MACBoardMembersQuotesRequest{
 		BoardCode: boardCode,
 		SortType:  sortType,
 		Start:     start,
 		PageSize:  pageSize,
 		SortOrder: sortOrder,
-	})
-	return client.execute(obj)
+	}
+	bitmap := proto.MACBoardMembersBitmap(DefaultMACBoardMembersQuotesFieldBitmap(), filter)
+	copy(req.Extra[1:], bitmap[:])
+	return client.execute(proto.NewMACBoardMembersQuotes(req))
 }
 
 // GetMACBoardMembersQuotesDynamic 获取按位图动态解析的 MAC 板块成分报价。
 //
 // 参数 `boardSymbol` 为板块符号，内部映射为板块代码；`sortType` 为排序字段编号（见根包
 // `MACSortType*`）；`start` 为起始成分股序号，从 0 开始；`pageSize` 为本页条数；`sortOrder` 为排序
-// 方向编号（1 降序、2 升序、0 不指定）；`fieldBitmap` 为 20 字节（160 位）字段位图，声明本次返回
-// 哪些动态行情字段，传全零时使用内置默认位图。过滤条件固定为 0（不排除）。板块符号映射失败或协议
+// 方向编号（1 降序、2 升序、0 不指定）。`fieldBitmap` 的前 16 字节选择行情字段，末四字节由协议填充。
+// 传全零时使用内置默认位图。过滤条件固定为 0（不排除）。板块符号映射失败或协议
 // 失败时返回 `nil` 与对应错误。
 func (client *Client) GetMACBoardMembersQuotesDynamic(boardSymbol string, sortType uint16, start uint32, pageSize uint8, sortOrder uint8, fieldBitmap [20]byte) (*proto.MACBoardMembersQuotesDynamicReply, error) {
 	return client.GetMACBoardMembersQuotesDynamicWithFilter(boardSymbol, sortType, start, pageSize, sortOrder, fieldBitmap, 0)
@@ -487,6 +501,12 @@ func (client *Client) MACBoardMembers(boardSymbol string, count uint32) ([]proto
 // `DefaultMACBoardStockPage`，末页自动收缩；返回合并后的成分股列表，连接或协议失败时返回 `nil` 与
 // 对应错误。
 func (client *Client) MACBoardMembersWithSort(boardSymbol string, count uint32, sortType uint16, sortOrder uint16) ([]proto.MACBoardMemberItem, error) {
+	return client.MACBoardMembersWithFilter(boardSymbol, count, sortType, sortOrder)
+}
+
+// MACBoardMembersWithFilter 按指定排序和排除条件分页查询成分股。
+func (client *Client) MACBoardMembersWithFilter(boardSymbol string, count uint32, sortType uint16, sortOrder uint16, filters ...MACFilterType) ([]proto.MACBoardMemberItem, error) {
+	filter := MACFilterFlags(filters...)
 	if count == 0 {
 		count = DefaultMACBoardStockCount
 	}
@@ -501,7 +521,7 @@ func (client *Client) MACBoardMembersWithSort(boardSymbol string, count uint32, 
 		if remaining < uint32(pageSize) {
 			pageSize = uint8(remaining)
 		}
-		reply, err := client.GetMACBoardMembers(boardSymbol, sortType, start, pageSize, sortOrder)
+		reply, err := client.GetMACBoardMembersWithFilter(boardSymbol, sortType, start, pageSize, sortOrder, filter)
 		if err != nil {
 			return nil, err
 		}
@@ -607,6 +627,12 @@ func (client *Client) MACBoardMembersQuotesDynamicWithFilter(boardSymbol string,
 // `sortOrder` 为排序方向编号（1 降序、2 升序、0 不指定）。分页单页大小取 `DefaultMACBoardStockPage`，
 // 末页自动收缩；返回合并后的报价列表，连接或协议失败时返回 `nil` 与对应错误。
 func (client *Client) MACBoardMembersQuotesWithSort(boardSymbol string, count uint32, sortType uint16, sortOrder uint8) ([]proto.MACBoardMemberQuoteItem, error) {
+	return client.MACBoardMembersQuotesWithFilter(boardSymbol, count, sortType, sortOrder)
+}
+
+// MACBoardMembersQuotesWithFilter 按指定排序和排除条件分页查询固定字段的板块成分报价。
+func (client *Client) MACBoardMembersQuotesWithFilter(boardSymbol string, count uint32, sortType uint16, sortOrder uint8, filters ...MACFilterType) ([]proto.MACBoardMemberQuoteItem, error) {
+	filter := MACFilterFlags(filters...)
 	if count == 0 {
 		count = DefaultMACBoardStockCount
 	}
@@ -621,7 +647,7 @@ func (client *Client) MACBoardMembersQuotesWithSort(boardSymbol string, count ui
 		if remaining < uint32(pageSize) {
 			pageSize = uint8(remaining)
 		}
-		reply, err := client.GetMACBoardMembersQuotes(boardSymbol, sortType, start, pageSize, sortOrder)
+		reply, err := client.GetMACBoardMembersQuotesWithFilter(boardSymbol, sortType, start, pageSize, sortOrder, filter)
 		if err != nil {
 			return nil, err
 		}
@@ -706,7 +732,7 @@ func (client *Client) MACFileList(filename string, offset uint32) (*proto.MACFil
 
 // MACDownloadFullFile 连接 MAC 主站并按固定块大小循环下载完整 MAC 文件。
 //
-// 参数 `filename` 为协议文件名；参数 `index` 为文件分片序号，协议从 1 开始，传 0 时归一化为 1；参数
+// 参数 `filename` 为协议文件名；参数 `index` 为首片序号，传 0 时从 1 开始，后续逐片递增；参数
 // `size` 为目标总大小（字节），传 0 时先取文件元信息中的大小作为下载上限。服务器返回空块或已下载
 // 字节达到 `size` 时结束；返回拼接后的完整文件字节，连接或分块协议失败时返回 `nil` 与对应错误。
 func (client *Client) MACDownloadFullFile(filename string, index uint32, size uint32) ([]byte, error) {
@@ -738,6 +764,7 @@ func (client *Client) MACDownloadFullFile(filename string, index uint32, size ui
 		}
 		result = append(result, reply.Data...)
 		downloaded += reply.Size
+		index++
 		// 已达到目标总大小即停止；`size` 为 0 时仅靠空块结束循环。
 		if size != 0 && downloaded >= size {
 			break
@@ -811,6 +838,8 @@ func (client *Client) MACTransactionsWithDate(market uint8, code string, start u
 		if len(reply.List) == 0 {
 			break
 		}
+		// 从最新端取页，每页内按时间升序。先按降序拼接，再一次性反转，保留同秒成交的顺序。
+		slices.Reverse(reply.List)
 		result = append(result, reply.List...)
 		if uint32(len(reply.List)) < uint32(pageSize) {
 			break
@@ -818,6 +847,7 @@ func (client *Client) MACTransactionsWithDate(market uint8, code string, start u
 		currentStart += uint32(pageSize)
 		remaining -= uint32(pageSize)
 	}
+	slices.Reverse(result)
 	return result, nil
 }
 
@@ -933,13 +963,13 @@ func (client *Client) MACMarketMonitor(market uint8, start uint32, count uint32)
 	return result, nil
 }
 
-// MACSymbolBars 连接 MAC 主站、自动分页拉取证券 K 线，并补齐换手率、转换期货自然时间。
+// MACSymbolBars 连接 MAC 主站、自动分页拉取证券 K 线，并补齐换手率、转换日内 K 线自然时间。
 //
 // 参数 `market` 为市场代码，取值见 `types.Market*`；参数 `code` 为证券代码；参数 `period` 为 K 线周期
 // 类别，取值见 `types.KLINE_TYPE_*`；参数 `times` 为周期倍数，传 0 时按 1 处理；参数 `start` 为起始
 // 偏移条数，从 0 开始；参数 `count` 为期望 K 线条数；参数 `adjust` 为复权方式，取值为
-// `types.AdjustNone`、`types.AdjustQFQ`、`types.AdjustHFQ`。分页单页大小取 `DefaultMACSymbolBarsPage`，
-// 末页自动收缩；合并后按流通股本回填换手率，并按配置的期货交易日历把期货 K 线时间换算为自然时间。
+// `types.AdjustNone`、`types.AdjustQFQ`、`types.AdjustHFQ`。每页最多取 `DefaultMACSymbolBarsPage - 1` 条，
+// 末页自动收缩。美股日内 K 线的凌晨时段归入次日，国内期货按交易日历换算夜盘时间。
 // 连接、协议或日历转换失败时返回 `nil` 与对应错误。
 func (client *Client) MACSymbolBars(market uint8, code string, period uint16, times uint16, start uint32, count uint32, adjust uint16) ([]proto.MACSymbolBar, error) {
 	if err := client.ConnectMAC(); err != nil {
@@ -950,7 +980,8 @@ func (client *Client) MACSymbolBars(market uint8, code string, period uint16, ti
 	currentStart := start
 	remaining := count
 	for remaining > 0 {
-		pageSize := DefaultMACSymbolBarsPage
+		// 请求会额外取一根前收基准，也占用服务端的单页限额。
+		pageSize := DefaultMACSymbolBarsPage - 1
 		if remaining < uint32(pageSize) {
 			pageSize = uint16(remaining)
 		}
@@ -961,6 +992,8 @@ func (client *Client) MACSymbolBars(market uint8, code string, period uint16, ti
 		if len(reply.List) == 0 {
 			break
 		}
+		// 页间从新到旧，页内从旧到新。按协议顺序合并，避免跨午夜时按钟点误排。
+		slices.Reverse(reply.List)
 		result = append(result, reply.List...)
 		if uint32(len(reply.List)) < uint32(pageSize) {
 			break
@@ -968,10 +1001,22 @@ func (client *Client) MACSymbolBars(market uint8, code string, period uint16, ti
 		currentStart += uint32(pageSize)
 		remaining -= uint32(pageSize)
 	}
-	// 分页合并后统一回填换手率，并把期货 K 线时间换算为自然时间。
+	slices.Reverse(result)
 	applyMACSymbolBarTurnover(result)
-	if err := resolveMACFuturesDateTimes(result, code, client.opt.FuturesCalendarPath); err != nil {
-		return nil, err
+	// 日线及以上周期的零点表示交易日，不能按夜盘处理。
+	switch period {
+	case types.KLINE_TYPE_5MIN, types.KLINE_TYPE_15MIN, types.KLINE_TYPE_30MIN, types.KLINE_TYPE_1HOUR,
+		types.KLINE_TYPE_EXHQ_1MIN, types.KLINE_TYPE_1MIN, types.KLINE_TYPE_SECONDS:
+		if market == types.ExCategoryUSStock {
+			// 美股交易日以晚间开盘日为准，凌晨收盘的自然日期在次日。
+			for i := range result {
+				if !result[i].DateTime.IsZero() && result[i].RawSeconds < 6*3600 {
+					result[i].DateTime = result[i].DateTime.AddDate(0, 0, 1)
+				}
+			}
+		} else if err := resolveMACFuturesDateTimes(result, code, client.opt.FuturesCalendarPath); err != nil {
+			return nil, err
+		}
 	}
 	return result, nil
 }

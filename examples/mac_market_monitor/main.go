@@ -23,7 +23,7 @@ func main() {
 	}
 
 	for _, item := range items {
-		log.Printf("mac_market_monitor code=%s name=%s time=%s desc=%s value=%s type=%d raw=(v1=%d v2=%.2f v3=%.4f v4=%.2f)",
-			item.Code, item.Name, item.Time, item.Desc, item.Value, item.UnusualType, item.V1, item.V2, item.V3, item.V4)
+		log.Printf("mac_market_monitor code=%s name=%s time=%s desc=%s value=%s type=%d raw=(v1=%d v2=%.2f v3=%.4f v4=%.0f flag=%d)",
+			item.Code, item.Name, item.Time, item.Desc, item.Value, item.UnusualType, item.V1, item.V2, item.V3, item.V4, item.Flag)
 	}
 }

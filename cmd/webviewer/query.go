@@ -49,7 +49,7 @@ type queryResponse struct {
 	Description   string         `json:"description"`       // 方法功能说明，取自 `methodDef.Description`
 	Request       map[string]any `json:"request"`           // 经规整后的请求参数视图，用于前端回显本次实际入参
 	Columns       []string       `json:"columns"`           // 表格列名，顺序与每行 `rows` 的列下标对应
-	Rows          [][]string     `json:"rows"`              // 表格数据行，受最大行数 1000 截断；每行为字符串单元格切片
+	Rows          [][]string     `json:"rows"`              // K 线、分时和成交序列保留完整行，其他查询最多 1000 行
 	TotalRows     int            `json:"total_rows"`        // 截断前的数据总行数，用于前端提示结果被裁剪
 	DisplayedRows int            `json:"displayed_rows"`    // 实际返回的数据行数，等于 `Rows` 的长度
 	DurationMS    int64          `json:"duration_ms"`       // 本次查询耗时，单位毫秒，从分发方法前开始计时
@@ -81,10 +81,11 @@ var methodDefs = []methodDef{
 		Label:       "股票批量行情",
 		Group:       "股票快照",
 		Target:      "main",
-		Description: "批量盘口行情。",
+		Description: "批量盘口行情。最后成交取自 MAC 逐笔，主站快照可在收盘后更新。",
 		Params: []methodParam{
 			{Key: "markets", Label: "市场列表", Type: "text", Default: "0,1", Help: "可只填一个市场，多个代码时会自动复用"},
 			{Key: "codes", Label: "代码列表", Type: "textarea", Default: "000001,600000", Help: "逗号或换行分隔证券代码"},
+			lastTradeParam,
 		},
 	},
 	{
@@ -92,10 +93,11 @@ var methodDefs = []methodDef{
 		Label:       "股票详细行情",
 		Group:       "股票快照",
 		Target:      "main",
-		Description: "多代码详细行情快照。",
+		Description: "主站五档行情。最后成交取自 MAC 逐笔，快照更新时间可能晚于收盘。",
 		Params: []methodParam{
 			{Key: "markets", Label: "市场列表", Type: "text", Default: "0,1", Help: "逗号分隔，0=SZ 1=SH 2=BJ"},
 			{Key: "codes", Label: "代码列表", Type: "textarea", Default: "000001,600000", Help: "逗号或换行分隔证券代码"},
+			lastTradeParam,
 		},
 	},
 	{
@@ -103,7 +105,7 @@ var methodDefs = []methodDef{
 		Label:       "股票排序行情",
 		Group:       "股票快照",
 		Target:      "main",
-		Description: "按分类和排序方式拉取主行情列表。",
+		Description: "按分类排序。最后成交取自 MAC 逐笔，同批证券可能共用一个快照更新时间。",
 		Params: []methodParam{
 			{Key: "category", Label: "分类", Type: "number", Default: "6", Help: "6=A股 8=科创板 14=创业板"},
 			{Key: "start", Label: "起始", Type: "number", Default: "0"},
@@ -111,6 +113,7 @@ var methodDefs = []methodDef{
 			{Key: "sort_type", Label: "排序类型", Type: "number", Default: "0"},
 			{Key: "reverse", Label: "是否倒序", Type: "text", Default: "false"},
 			{Key: "filter", Label: "筛选值", Type: "number", Default: "0"},
+			lastTradeParam,
 		},
 	},
 	{
@@ -152,7 +155,7 @@ var methodDefs = []methodDef{
 		Label:       "股票 K 线",
 		Group:       "股票快照",
 		Target:      "main",
-		Description: "获取主行情 K 线。",
+		Description: "主站 K 线。1 分钟线在首笔有效时从 09:31 拆出 09:30 开盘量额。",
 		Params: []methodParam{
 			{Key: "category", Label: "K线类型", Type: "number", Default: "4"},
 			{Key: "market", Label: "市场", Type: "number", Default: "0"},
@@ -164,11 +167,19 @@ var methodDefs = []methodDef{
 		},
 	},
 	{
+		Key:         "stock_history_kline",
+		Label:       "股票历史原始 K 线",
+		Group:       "股票快照",
+		Target:      "main",
+		Description: "主站 0x0FCD 按日期下载未复权 K 线，单次最多 1000 根。保留原始时间，不补 09:30。",
+		Params:      historyKLineParams(false),
+	},
+	{
 		Key:         "stock_kline_offset",
 		Label:       "偏移 K 线",
 		Group:       "股票快照",
 		Target:      "main",
-		Description: "主行情增强协议 0x052d 的偏移 K 线。",
+		Description: "主站偏移 K 线。1 分钟线在首笔有效时从 09:31 拆出 09:30 开盘量额。",
 		Params: []methodParam{
 			{Key: "category", Label: "K线类型", Type: "number", Default: "4"},
 			{Key: "market", Label: "市场", Type: "number", Default: "0"},
@@ -195,12 +206,12 @@ var methodDefs = []methodDef{
 		Label:       "股票当日分时",
 		Group:       "股票分时",
 		Target:      "main",
-		Description: "当日分时图数据。",
+		Description: "最新交易日分时。首点为 09:31 分钟结束值，09:30 补点见股票 1 分钟 K 线。",
 		Params: []methodParam{
 			{Key: "market", Label: "市场", Type: "number", Default: "0"},
 			{Key: "code", Label: "代码", Type: "text", Default: "000001"},
-			{Key: "start", Label: "起始", Type: "number", Default: "0"},
-			{Key: "count", Label: "数量", Type: "number", Default: "20"},
+			{Key: "start", Label: "起始序号", Type: "number", Default: "0", Help: "从第 0 个分时点起算"},
+			{Key: "count", Label: "显示数量", Type: "number", Default: "0", Help: "0 显示起始序号之后的全部记录"},
 		},
 	},
 	{
@@ -208,7 +219,7 @@ var methodDefs = []methodDef{
 		Label:       "股票历史分时",
 		Group:       "股票分时",
 		Target:      "main",
-		Description: "历史分时图数据。",
+		Description: "指定交易日分时。沪深京常规时段按分钟结束时间展示，首点为 09:31。",
 		Params: []methodParam{
 			{Key: "date", Label: "日期", Type: "number", Default: "20260316"},
 			{Key: "market", Label: "市场", Type: "number", Default: "0"},
@@ -220,7 +231,7 @@ var methodDefs = []methodDef{
 		Label:       "股票逐笔成交",
 		Group:       "股票分时",
 		Target:      "main",
-		Description: "当日逐笔成交。",
+		Description: "最新交易日逐笔成交，主站时间精确到分钟。",
 		Params: []methodParam{
 			{Key: "market", Label: "市场", Type: "number", Default: "0"},
 			{Key: "code", Label: "代码", Type: "text", Default: "000001"},
@@ -567,6 +578,14 @@ var methodDefs = []methodDef{
 		},
 	},
 	{
+		Key:         "ex_history_kline",
+		Label:       "扩展历史原始 K 线",
+		Group:       "扩展快照",
+		Target:      "ex",
+		Description: "扩展站 0x2417 按日期下载未复权 K 线，单次最多 1500 根，含结算价。",
+		Params:      historyKLineParams(true),
+	},
+	{
 		Key:         "ex_experiment_2487",
 		Label:       "扩展试验报价 2487",
 		Group:       "扩展试验",
@@ -754,6 +773,14 @@ var methodDefs = []methodDef{
 		},
 	},
 	{
+		Key:         "goods_history_kline",
+		Label:       "商品历史原始 K 线",
+		Group:       "TDX 商品",
+		Target:      "ex",
+		Description: "扩展站 0x2417 按日期下载未复权 K 线，单次最多 1500 根，含结算价。",
+		Params:      historyKLineParams(true),
+	},
+	{
 		Key:         "goods_tick_chart",
 		Label:       "商品分时",
 		Group:       "TDX 商品",
@@ -851,12 +878,13 @@ var methodDefs = []methodDef{
 		Label:       "MAC 板块成员",
 		Group:       "MAC 协议",
 		Target:      "mac",
-		Description: "按板块代码查询成分股，可透传排序参数。",
+		Description: "按板块代码查询成分股，支持排序和排除条件。",
 		Params: []methodParam{
 			{Key: "board_symbol", Label: "板块代码", Type: "text", Default: "880761"},
 			{Key: "count", Label: "总量", Type: "number", Default: "50"},
-			{Key: "sort_type", Label: "排序类型", Type: "number", Default: "14"},
+			{Key: "sort_type", Label: "排序类型", Type: "number", Default: "14", Help: macSortHelp},
 			{Key: "sort_order", Label: "排序顺序", Type: "number", Default: "1"},
+			{Key: "exclude_filter", Label: "排除过滤", Type: "number", Default: "0", Help: macFilterHelp},
 		},
 	},
 	{
@@ -864,12 +892,13 @@ var methodDefs = []methodDef{
 		Label:       "MAC 成分报价",
 		Group:       "MAC 协议",
 		Target:      "mac",
-		Description: "按板块代码查询成分报价，可透传排序参数。",
+		Description: "按板块代码查询成分报价，支持排序和排除条件。",
 		Params: []methodParam{
 			{Key: "board_symbol", Label: "板块代码", Type: "text", Default: "880761"},
 			{Key: "count", Label: "总量", Type: "number", Default: "50"},
-			{Key: "sort_type", Label: "排序类型", Type: "number", Default: "14"},
+			{Key: "sort_type", Label: "排序类型", Type: "number", Default: "14", Help: macSortHelp},
 			{Key: "sort_order", Label: "排序顺序", Type: "number", Default: "1"},
+			{Key: "exclude_filter", Label: "排除过滤", Type: "number", Default: "0", Help: macFilterHelp},
 		},
 	},
 	{
@@ -881,10 +910,10 @@ var methodDefs = []methodDef{
 		Params: []methodParam{
 			{Key: "board_symbol", Label: "板块代码", Type: "text", Default: "880761"},
 			{Key: "count", Label: "总量", Type: "number", Default: "20"},
-			{Key: "sort_type", Label: "排序类型", Type: "number", Default: "14"},
+			{Key: "sort_type", Label: "排序类型", Type: "number", Default: "14", Help: macSortHelp},
 			{Key: "sort_order", Label: "排序顺序", Type: "number", Default: "1"},
-			{Key: "exclude_filter", Label: "排除过滤", Type: "number", Default: "0", Help: "位图值：新股=1 科创=2 ST=4 创业=8 互联互通=16 北交=32 核准制=64 注册制=128"},
-			{Key: "field_bitmap", Label: "字段位图", Type: "text", Default: "", Help: "留空/default=默认位图，full=20字节全1，或填写40位hex"},
+			{Key: "exclude_filter", Label: "排除过滤", Type: "number", Default: "0", Help: macFilterHelp},
+			{Key: "field_bitmap", Label: "字段位图", Type: "text", Default: "", Help: "留空使用默认位图，full 选择前 128 位，或填写 40 位 hex。末四字节由协议填充。"},
 		},
 	},
 	{
@@ -1220,7 +1249,7 @@ var methodDefs = []methodDef{
 		Params: []methodParam{
 			{Key: "market", Label: "市场", Type: "number", Default: "0"},
 			{Key: "code", Label: "代码", Type: "text", Default: "000001"},
-			{Key: "query_date", Label: "起始日期", Type: "number", Default: "0", Help: "0=服务端默认，YYYYMMDD=指定起始日期"},
+			{Key: "query_date", Label: "截止交易日", Type: "number", Default: "0", Help: "0=最新交易日，YYYYMMDD=指定截止日"},
 			{Key: "days", Label: "天数", Type: "number", Default: "5"},
 		},
 	},
@@ -1507,7 +1536,7 @@ func makeMethodMap(defs []methodDef) map[string]methodDef {
 //
 // `req` 为 HTTP 层解析出的查询请求；`req.Params` 为 `nil` 时按空映射处理。方法未登记在
 // `methodMap` 中、参数解析失败或协议执行失败时返回错误，由 HTTP 层统一转为 400 响应；成功时
-// 返回包含列名、截断后数据行、耗时与原始响应的 `queryResponse`，表格行数上限为 1000。
+// 返回包含列名、展示行、耗时与原始响应的 `queryResponse`。
 func executeQuery(req queryRequest) (*queryResponse, error) {
 	def, ok := methodMap[req.Method]
 	if !ok {
@@ -1523,9 +1552,19 @@ func executeQuery(req queryRequest) (*queryResponse, error) {
 		return nil, err
 	}
 
-	rows := payload.rows
-	totalRows := len(rows)
-	rows = limitRows(rows, 1000)
+	displayBarDates(def.Key, requestView, &payload)
+	rows := displayRows(def.Key, payload.rows)
+	totalRows := len(payload.rows)
+	// encoding/json 将 []uint8 视作二进制，市场和分类编号应以数字列表回显。
+	for key, value := range requestView {
+		if ids, ok := value.([]uint8); ok {
+			numbers := make([]int, len(ids))
+			for i, id := range ids {
+				numbers[i] = int(id)
+			}
+			requestView[key] = numbers
+		}
+	}
 
 	return &queryResponse{
 		Method:        def.Key,
@@ -1562,6 +1601,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 		}
 		rows := [][]string{
 			{"info", reply.Info},
+			{"login_time", reply.DateTime},
 			{"host", currentMainHost(client)},
 		}
 		return queryPayload{
@@ -1577,7 +1617,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 			}
 			return queryPayload{
 				columns: []string{"field", "value"},
-				rows:    [][]string{{"date", fmt.Sprintf("%d", reply.Date)}},
+				rows:    [][]string{{"date", formatQueryDay(reply.Date)}},
 				raw:     reply,
 			}, nil
 		})
@@ -1810,7 +1850,11 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 			}, nil
 		})
 		return payload, request, err
-	case "stock_quotes":
+	case "stock_quotes", "stock_quotes_detail":
+		lastTrade, err := parseBoolValue(params, "last_trade", true)
+		if err != nil {
+			return queryPayload{}, nil, err
+		}
 		markets, err := parseUint8List(valueOrDefault(params, "markets", "0,1"))
 		if err != nil {
 			return queryPayload{}, nil, err
@@ -1820,43 +1864,31 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
-		request := map[string]any{"markets": markets, "codes": codes}
+		request := map[string]any{"markets": markets, "codes": codes, "last_trade": lastTrade}
 		payload, err := withMainClient(func(client *gotdx.Client) (queryPayload, error) {
-			reply, err := client.StockQuotes(markets, codes)
+			if def.Key == "stock_quotes_detail" {
+				items, err := client.StockQuotesDetail(markets, codes)
+				if err != nil {
+					return queryPayload{}, err
+				}
+				return withQuoteTrades(lastTrade, len(items), func(lookup transactionLookup) queryPayload {
+					return quoteDetailPayload(items, lookup)
+				}), nil
+			}
+			items, err := client.StockQuotes(markets, codes)
 			if err != nil {
 				return queryPayload{}, err
 			}
-			return queryPayload{
-				columns: []string{"market", "code", "price", "pre_close", "change", "vol", "amount", "rise_speed", "turnover"},
-				rows:    rowsFromQuoteList(reply),
-				raw:     reply,
-			}, nil
-		})
-		return payload, request, err
-	case "stock_quotes_detail":
-		markets, err := parseUint8List(valueOrDefault(params, "markets", "0,1"))
-		if err != nil {
-			return queryPayload{}, nil, err
-		}
-		codes := parseCodeList(valueOrDefault(params, "codes", "000001,600000"))
-		markets, err = expandUint8List(markets, len(codes), "markets")
-		if err != nil {
-			return queryPayload{}, nil, err
-		}
-		request := map[string]any{"markets": markets, "codes": codes}
-		payload, err := withMainClient(func(client *gotdx.Client) (queryPayload, error) {
-			reply, err := client.StockQuotesDetail(markets, codes)
-			if err != nil {
-				return queryPayload{}, err
-			}
-			return queryPayload{
-				columns: []string{"market", "code", "time", "price", "open", "high", "low", "vol", "amount", "turnover"},
-				rows:    rowsFromQuoteDetail(reply),
-				raw:     reply,
-			}, nil
+			return withQuoteTrades(lastTrade, len(items), func(lookup transactionLookup) queryPayload {
+				return quoteListPayload(items, lookup)
+			}), nil
 		})
 		return payload, request, err
 	case "stock_quotes_list":
+		lastTrade, err := parseBoolValue(params, "last_trade", true)
+		if err != nil {
+			return queryPayload{}, nil, err
+		}
 		category, err := parseUint8Value(params, "category", 6)
 		if err != nil {
 			return queryPayload{}, nil, err
@@ -1881,17 +1913,15 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
-		request := map[string]any{"category": category, "start": start, "count": count, "sort_type": sortType, "reverse": reverse, "filter": filter}
+		request := map[string]any{"category": category, "start": start, "count": count, "sort_type": sortType, "reverse": reverse, "filter": filter, "last_trade": lastTrade}
 		payload, err := withMainClient(func(client *gotdx.Client) (queryPayload, error) {
 			reply, err := client.StockQuotesList(category, start, count, sortType, reverse, filter)
 			if err != nil {
 				return queryPayload{}, err
 			}
-			return queryPayload{
-				columns: []string{"market", "code", "price", "pre_close", "change", "vol", "amount", "rise_speed", "turnover"},
-				rows:    rowsFromQuoteList(reply),
-				raw:     reply,
-			}, nil
+			return withQuoteTrades(lastTrade, len(reply), func(lookup transactionLookup) queryPayload {
+				return quoteListPayload(reply, lookup)
+			}), nil
 		})
 		return payload, request, err
 	case "stock_list_range":
@@ -1964,6 +1994,8 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 			}, nil
 		})
 		return payload, request, err
+	case "stock_history_kline", "ex_history_kline", "goods_history_kline":
+		return runHistoryKLine(def, params)
 	case "stock_kline":
 		category, err := parseUint16Value(params, "category", 4)
 		if err != nil {
@@ -1997,7 +2029,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 				return queryPayload{}, err
 			}
 			return queryPayload{
-				columns: []string{"datetime", "last", "open", "high", "low", "close", "vol", "amount", "turnover", "rise_price", "rise_rate"},
+				columns: []string{"datetime", "pre_close", "open", "high", "low", "close", "vol", "amount", "turnover", "rise_price", "rise_rate"},
 				rows:    rowsFromSecurityBars(reply),
 				raw:     reply,
 			}, nil
@@ -2036,8 +2068,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 				return queryPayload{}, err
 			}
 			return queryPayload{
-				// columns: []string{"datetime", "open", "high", "low", "close", "vol", "amount", "turnover"},
-				columns: []string{"datetime", "last", "open", "high", "low", "close", "vol", "amount", "turnover", "rise_price", "rise_rate"},
+				columns: []string{"datetime", "pre_close", "open", "high", "low", "close", "vol", "amount", "turnover", "rise_price", "rise_rate"},
 				rows:    rowsFromSecurityBars(reply),
 				raw:     reply,
 			}, nil
@@ -2060,7 +2091,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 				return queryPayload{}, err
 			}
 			return queryPayload{
-				columns: []string{"market", "code", "time", "close", "pre_close", "open", "high", "low", "vol", "amount"},
+				columns: []string{"market", "code", "server_time", "close", "pre_close", "open", "high", "low", "vol", "amount"},
 				rows:    rowsFromEncryptedQuotes(reply.List),
 				raw:     reply.List,
 			}, nil
@@ -2076,25 +2107,22 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
-		count, err := parseUint16Value(params, "count", 20)
+		count, err := parseUint16Value(params, "count", 0)
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
 		request := map[string]any{"market": market, "code": code, "start": start, "count": count}
 		payload, err := withMainClient(func(client *gotdx.Client) (queryPayload, error) {
-			reply, err := client.GetTickChart(market, code, start, count)
+			// 部分站点忽略起点与数量。统一从零请求完整序列，按实际位置标时后再截取。
+			reply, err := client.GetMinuteTimeData(market, code)
 			if err != nil {
 				return queryPayload{}, err
 			}
-			return queryPayload{
-				columns: []string{"index", "price", "avg", "vol"},
-				rows:    rowsFromMinuteTimeData(reply.List),
-				raw:     reply.List,
-			}, nil
+			return minuteChartPayload(market, 0, reply.List, start, count), nil
 		})
 		return payload, request, err
 	case "stock_history_tick_chart":
-		date, err := parseUint32Value(params, "date", 20260316)
+		date, err := parseTradingDate(params, "date", 20260316)
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
@@ -2109,11 +2137,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 			if err != nil {
 				return queryPayload{}, err
 			}
-			return queryPayload{
-				columns: []string{"index", "price", "avg", "vol"},
-				rows:    rowsFromHistoryMinuteTimeData(reply.List),
-				raw:     reply.List,
-			}, nil
+			return minuteChartPayload(market, date, reply.List, 0, 0), nil
 		})
 		return payload, request, err
 	case "stock_transaction":
@@ -2144,7 +2168,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 		})
 		return payload, request, err
 	case "stock_history_transaction":
-		date, err := parseUint32Value(params, "date", 20260316)
+		date, err := parseTradingDate(params, "date", 20260316)
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
@@ -2168,14 +2192,14 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 				return queryPayload{}, err
 			}
 			return queryPayload{
-				columns: []string{"time", "price", "vol", "num", "action"},
+				columns: []string{"datetime", "price", "vol", "num", "action"},
 				rows:    rowsFromHistoryTransaction(reply.List),
 				raw:     reply.List,
 			}, nil
 		})
 		return payload, request, err
 	case "stock_history_transaction_trans":
-		date, err := parseUint32Value(params, "date", 20260316)
+		date, err := parseTradingDate(params, "date", 20260316)
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
@@ -2194,28 +2218,19 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 		}
 		request := map[string]any{"date": date, "market": market, "code": code, "start": start, "count": count}
 		payload, err := withMainClient(func(client *gotdx.Client) (queryPayload, error) {
-			resp := &proto.GetHistoryTransactionDataWithTransReply{}
-			size := uint16(1800)
-			for startto := uint16(0); ; startto += size {
-				reply, err := client.GetHistoryTransactionDataWithTrans(date, market, code, startto, size)
-				if err != nil {
-					return queryPayload{}, err
-				}
-				resp.Count += reply.Count
-				resp.List = append(reply.List, resp.List...)
-				if reply.Count < size {
-					break
-				}
+			resp, err := client.GetHistoryTransactionDataWithTrans(date, market, code, start, count)
+			if err != nil {
+				return queryPayload{}, err
 			}
 			return queryPayload{
-				columns: []string{"time", "price", "vol", "num", "action"},
-				rows:    rowsFromHistoryTransactionWithTrans(resp.List),
+				columns: []string{"datetime", "price", "pre_close", "vol", "num", "action"},
+				rows:    rowsFromHistoryTransactionWithTrans(resp),
 				raw:     resp.List,
 			}, nil
 		})
 		return payload, request, err
 	case "stock_history_orders":
-		date, err := parseUint32Value(params, "date", 20260316)
+		date, err := parseTradingDate(params, "date", 20260316)
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
@@ -2230,11 +2245,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 			if err != nil {
 				return queryPayload{}, err
 			}
-			return queryPayload{
-				columns: []string{"price", "unknown", "vol"},
-				rows:    rowsFromHistoryOrders(reply.List),
-				raw:     reply,
-			}, nil
+			return historyOrdersPayload(market, date, reply), nil
 		})
 		return payload, request, err
 	case "stock_index_info":
@@ -2258,14 +2269,14 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 				return queryPayload{}, err
 			}
 			rows := [][]string{
-				{"summary", info.Code, info.ServerTime, formatFloat(info.Close), formatFloat(info.Open), formatFloat(info.High), formatFloat(info.Low), fmt.Sprintf("%d", info.UpCount), fmt.Sprintf("%d", info.DownCount)},
-				{"momentum", "-", "-", "-", "-", "-", "-", fmt.Sprintf("%d", momentum.Count), fmt.Sprintf("%d", lastInt(momentum.Values))},
+				{"summary", info.Code, snapshotTime(info.ServerTime), "", formatFloat(info.Close), formatFloat(info.Open), formatFloat(info.High), formatFloat(info.Low), fmt.Sprintf("%d", info.UpCount), fmt.Sprintf("%d", info.DownCount)},
+				{"momentum", "-", "", "", "-", "-", "-", "-", fmt.Sprintf("%d", momentum.Count), fmt.Sprintf("%d", lastInt(momentum.Values))},
 			}
 			for _, bar := range bars.List {
-				rows = append(rows, []string{"bar", code, bar.DateTime.Format("2006-01-02 15:04:05"), formatFloat(bar.Close), formatFloat(bar.Open), formatFloat(bar.High), formatFloat(bar.Low), "", ""})
+				rows = append(rows, []string{"bar", code, "", formatTradingTime(bar.DateTime, time.DateOnly), formatFloat(bar.Close), formatFloat(bar.Open), formatFloat(bar.High), formatFloat(bar.Low), "", ""})
 			}
 			return queryPayload{
-				columns: []string{"type", "code", "time", "close", "open", "high", "low", "metric_a", "metric_b"},
+				columns: []string{"type", "code", "server_time", "date", "close", "open", "high", "low", "metric_a", "metric_b"},
 				rows:    rows,
 				raw: map[string]any{
 					"info":     info,
@@ -2291,6 +2302,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 				columns: []string{"index", "price", "pre_close", "change"},
 				rows:    rowsFromSampling(reply.PreClose, reply.Prices),
 				raw:     reply,
+				warning: samplingNotice,
 			}, nil
 		})
 		return payload, request, err
@@ -2363,7 +2375,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 				return queryPayload{}, err
 			}
 			return queryPayload{
-				columns: []string{"index", "market", "code", "time", "desc", "value", "unusual_type"},
+				columns: []string{"index", "market", "code", "time", "desc", "value", "unusual_type", "v1", "v2", "v3", "v4", "flag"},
 				rows:    rowsFromUnusual(reply.List),
 				raw:     reply.List,
 			}, nil
@@ -2382,8 +2394,8 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 				return queryPayload{}, err
 			}
 			return queryPayload{
-				columns: []string{"price", "vol", "buy", "sell", "turnover"},
-				rows:    rowsFromVolumeProfile(reply.VolProfiles, reply.Turnover),
+				columns: []string{"price", "vol", "buy", "sell", "turnover", "server_time"},
+				rows:    rowsFromVolumeProfile(reply.VolProfiles, reply.Turnover, reply.ServerTime),
 				raw:     reply,
 				warning: "部分主站返回的价格档位仍可能存在异常跳变，适合作为协议调试观察。",
 			}, nil
@@ -2977,7 +2989,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 			return queryPayload{}, nil, err
 		}
 		code := valueOrDefault(params, "code", "TSLA")
-		date, err := parseUint32Value(params, "date", 0)
+		date, err := parseTradingDate(params, "date", 0)
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
@@ -2990,25 +3002,25 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 				if err != nil {
 					return queryPayload{}, err
 				}
-				rows = rowsFromExTick(reply.List)
+				rows = rowsFromExTick("", reply.List)
 				raw = reply.List
 			} else {
 				reply, err := client.ExGetHistoryTickChart(date, category, code)
 				if err != nil {
 					return queryPayload{}, err
 				}
-				rows = rowsFromExTick(reply.List)
+				rows = rowsFromExTick(reply.Date, reply.List)
 				raw = reply.List
 			}
 			return queryPayload{
-				columns: []string{"time", "price", "avg", "vol"},
+				columns: []string{"date", "time", "price", "avg", "vol"},
 				rows:    rows,
 				raw:     raw,
 			}, nil
 		})
 		return payload, request, err
 	case "ex_history_transaction":
-		date, err := parseUint32Value(params, "date", 20260330)
+		date, err := parseTradingDate(params, "date", 20260330)
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
@@ -3024,8 +3036,8 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 				return queryPayload{}, err
 			}
 			return queryPayload{
-				columns: []string{"time", "price", "vol", "action"},
-				rows:    rowsFromExHistoryTransaction(reply.List),
+				columns: []string{"date", "time", "price", "vol", "action"},
+				rows:    rowsFromExHistoryTransaction(reply.Date, reply.List),
 				raw:     reply.List,
 			}, nil
 		})
@@ -3046,6 +3058,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 				columns: []string{"index", "price", "pre_close", "change"},
 				rows:    rowsFromSampling(0, reply.Prices),
 				raw:     reply,
+				warning: samplingNotice,
 			}, nil
 		})
 		return payload, request, err
@@ -3266,7 +3279,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 			return queryPayload{}, nil, err
 		}
 		code := valueOrDefault(params, "code", "TSLA")
-		queryDate, err := parseUint32Value(params, "query_date", 0)
+		queryDate, err := parseTradingDate(params, "query_date", 0)
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
@@ -3276,7 +3289,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 			if err != nil {
 				return queryPayload{}, err
 			}
-			return queryPayload{columns: []string{"time", "price", "avg", "vol", "momentum"}, rows: rowsFromMACQuoteChart(items), raw: items}, nil
+			return macChartPayload(items, items), nil
 		})
 		return payload, request, err
 	case "goods_chart_sampling":
@@ -3291,7 +3304,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 			if err != nil {
 				return queryPayload{}, err
 			}
-			return queryPayload{columns: []string{"index", "price", "pre_close", "change"}, rows: rowsFromSampling(0, prices), raw: prices}, nil
+			return queryPayload{columns: []string{"index", "price", "pre_close", "change"}, rows: rowsFromSampling(0, prices), raw: prices, warning: samplingNotice}, nil
 		})
 		return payload, request, err
 	case "goods_history_transaction":
@@ -3300,7 +3313,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 			return queryPayload{}, nil, err
 		}
 		code := valueOrDefault(params, "code", "TSLA")
-		queryDate, err := parseUint32Value(params, "query_date", 20260330)
+		queryDate, err := parseTradingDate(params, "query_date", 20260330)
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
@@ -3314,7 +3327,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 			if err != nil {
 				return queryPayload{}, err
 			}
-			return queryPayload{columns: []string{"time", "price", "vol", "trade_count", "buy_or_sell"}, rows: rowsFromMACTransactions(items), raw: items}, nil
+			return queryPayload{columns: []string{"date", "time", "price", "vol", "trade_count", "buy_or_sell"}, rows: rowsFromMACTransactions(items), raw: items}, nil
 		})
 		return payload, request, err
 	case "ex_file_meta":
@@ -3462,9 +3475,13 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
-		request := map[string]any{"board_symbol": boardSymbol, "count": count, "sort_type": sortType, "sort_order": sortOrder}
+		filter, err := parseUint8Value(params, "exclude_filter", 0)
+		if err != nil {
+			return queryPayload{}, nil, err
+		}
+		request := map[string]any{"board_symbol": boardSymbol, "count": count, "sort_type": sortType, "sort_order": sortOrder, "exclude_filter": filter}
 		payload, err := withMACClient(func(client *gotdx.Client) (queryPayload, error) {
-			list, err := client.MACBoardMembersWithSort(boardSymbol, count, sortType, sortOrder)
+			list, err := client.MACBoardMembersWithFilter(boardSymbol, count, sortType, sortOrder, gotdx.MACFilterType(filter))
 			if err != nil {
 				return queryPayload{}, err
 			}
@@ -3489,14 +3506,18 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
-		request := map[string]any{"board_symbol": boardSymbol, "count": count, "sort_type": sortType, "sort_order": sortOrder}
+		filter, err := parseUint8Value(params, "exclude_filter", 0)
+		if err != nil {
+			return queryPayload{}, nil, err
+		}
+		request := map[string]any{"board_symbol": boardSymbol, "count": count, "sort_type": sortType, "sort_order": sortOrder, "exclude_filter": filter}
 		payload, err := withMACClient(func(client *gotdx.Client) (queryPayload, error) {
-			list, err := client.MACBoardMembersQuotesWithSort(boardSymbol, count, sortType, sortOrder)
+			list, err := client.MACBoardMembersQuotesWithFilter(boardSymbol, count, sortType, sortOrder, gotdx.MACFilterType(filter))
 			if err != nil {
 				return queryPayload{}, err
 			}
 			return queryPayload{
-				columns: []string{"market", "symbol", "name", "close", "pre_close", "rise_speed", "turnover_rate", "pe_ttm"},
+				columns: []string{"market", "symbol", "name", "close", "pre_close", "rise_speed", "turnover_rate", "pe_ttm", "board_strength", "stock_tag_flags", "pre_iopv", "main_net_amount"},
 				rows:    rowsFromMACBoardMemberQuotes(list),
 				raw:     list,
 			}, nil
@@ -3562,7 +3583,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
-		queryDate, err := parseUint32Value(params, "query_date", 0)
+		queryDate, err := parseTradingDate(params, "query_date", 0)
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
@@ -3573,11 +3594,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 			if err != nil {
 				return queryPayload{}, err
 			}
-			return queryPayload{
-				columns: []string{"time", "price", "avg", "vol", "momentum"},
-				rows:    rowsFromMACQuoteChart(reply.ChartData),
-				raw:     reply,
-			}, nil
+			return macChartPayload(reply.ChartData, reply), nil
 		})
 		return payload, request, err
 	case "mac_symbol_quotes":
@@ -3724,7 +3741,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 		if err != nil {
 			return queryPayload{}, request, err
 		}
-		return payloadFromICFQSTable(raw, tableIndex), request, nil
+		return topicKLinePayload(raw, tableIndex), request, nil
 	case "icfqs_topic_stocks_raw":
 		host := valueOrDefault(params, "host", "")
 		code := valueOrDefault(params, "code", "308742")
@@ -3995,7 +4012,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
-		queryDate, err := parseUint32Value(params, "query_date", 0)
+		queryDate, err := parseTradingDate(params, "query_date", 0)
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
@@ -4006,7 +4023,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 				return queryPayload{}, err
 			}
 			return queryPayload{
-				columns: []string{"time", "price", "vol", "trade_count", "action"},
+				columns: []string{"date", "time", "price", "vol", "trade_count", "action"},
 				rows:    rowsFromMACTransactions(list),
 				raw:     list,
 			}, nil
@@ -4045,7 +4062,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 			return queryPayload{}, nil, err
 		}
 		code := valueOrDefault(params, "code", "000001")
-		queryDate, err := parseUint32Value(params, "query_date", 0)
+		queryDate, err := parseTradingDate(params, "query_date", 0)
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
@@ -4060,7 +4077,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 				return queryPayload{}, err
 			}
 			return queryPayload{
-				columns: []string{"date", "pre_close", "time", "price", "avg", "vol", "unknown"},
+				columns: []string{"date", "time", "price", "pre_close", "avg", "vol", "unknown"},
 				rows:    rowsFromMACTickCharts(reply),
 				raw:     reply,
 			}, nil
@@ -4105,7 +4122,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 				return queryPayload{}, err
 			}
 			return queryPayload{
-				columns: []string{"index", "market", "code", "name", "time", "desc", "value", "unusual_type", "v1", "v2", "v3", "v4"},
+				columns: []string{"index", "market", "code", "name", "time", "desc", "value", "unusual_type", "v1", "v2", "v3", "v4", "flag"},
 				rows:    rowsFromMACMarketMonitor(list),
 				raw:     list,
 			}, nil
@@ -4231,7 +4248,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
-		queryDate, err := parseUint32Value(params, "query_date", 0)
+		queryDate, err := parseTradingDate(params, "query_date", 0)
 		if err != nil {
 			return queryPayload{}, nil, err
 		}
@@ -4242,11 +4259,7 @@ func runMethod(def methodDef, params map[string]string) (queryPayload, map[strin
 			if err != nil {
 				return queryPayload{}, err
 			}
-			return queryPayload{
-				columns: []string{"time", "price", "avg", "vol", "momentum"},
-				rows:    rowsFromMACQuoteChart(reply.ChartData),
-				raw:     reply,
-			}, nil
+			return macChartPayload(reply.ChartData, reply), nil
 		})
 		return payload, request, err
 	default:
@@ -4669,7 +4682,8 @@ func rowsFromQuoteDetail(items []proto.SecurityQuote) [][]string {
 		rows = append(rows, []string{
 			fmt.Sprintf("%d", item.Market),
 			item.Code,
-			item.ServerTime,
+			"", // 最后成交由 fillLastTrades 填入。
+			snapshotTime(item.ServerTime),
 			formatFloat(item.Price),
 			formatFloat(item.Open),
 			formatFloat(item.High),
@@ -4677,6 +4691,7 @@ func rowsFromQuoteDetail(items []proto.SecurityQuote) [][]string {
 			fmt.Sprintf("%d", item.Vol),
 			formatFloat(item.Amount),
 			formatFloat(item.Turnover),
+			formatFloat(item.PreClose),
 		})
 	}
 	return rows
@@ -4691,6 +4706,8 @@ func rowsFromQuoteList(items []proto.QuoteListItem) [][]string {
 		rows = append(rows, []string{
 			fmt.Sprintf("%d", item.Market),
 			item.Code,
+			"",
+			snapshotTime(item.ServerTime),
 			formatFloat(item.Price),
 			formatFloat(item.PreClose),
 			formatFloat(item.Price - item.PreClose),
@@ -4743,7 +4760,7 @@ func rowsFromSecurityBars(items []proto.SecurityBar) [][]string {
 	rows := make([][]string, 0, len(items))
 	for _, item := range items {
 		rows = append(rows, []string{
-			item.DateTime.Format(time.DateTime),
+			formatTradingTime(item.DateTime, time.DateTime),
 			formatFloat(item.PreClose),
 			formatFloat(item.Open),
 			formatFloat(item.High),
@@ -4754,38 +4771,6 @@ func rowsFromSecurityBars(items []proto.SecurityBar) [][]string {
 			formatFloat(item.Turnover),
 			formatFloat(item.RisePrice),
 			formatFloat(item.RiseRate),
-		})
-	}
-	return rows
-}
-
-// rowsFromMinuteTimeData 转换当日分时图条目为表格行，首列为分时点序号。
-//
-// `items` 为待转换条目切片；返回行数与输入条目数一一对应，输入为空时返回非 `nil` 的空切片，每行列顺序由函数固定。
-func rowsFromMinuteTimeData(items []proto.MinuteTimeData) [][]string {
-	rows := make([][]string, 0, len(items))
-	for i, item := range items {
-		rows = append(rows, []string{
-			fmt.Sprintf("%d", i),
-			formatFloat(item.Price),
-			formatFloat(item.Avg),
-			fmt.Sprintf("%d", item.Vol),
-		})
-	}
-	return rows
-}
-
-// rowsFromHistoryMinuteTimeData 转换历史分时图条目为表格行，首列为分时点序号。
-//
-// `items` 为待转换条目切片；返回行数与输入条目数一一对应，输入为空时返回非 `nil` 的空切片，每行列顺序由函数固定。
-func rowsFromHistoryMinuteTimeData(items []proto.HistoryMinuteTimeData) [][]string {
-	rows := make([][]string, 0, len(items))
-	for i, item := range items {
-		rows = append(rows, []string{
-			fmt.Sprintf("%d", i),
-			formatFloat(item.Price),
-			formatFloat(item.Avg),
-			fmt.Sprintf("%d", item.Vol),
 		})
 	}
 	return rows
@@ -4802,7 +4787,7 @@ func rowsFromTransaction(items []proto.TransactionData) [][]string {
 			formatFloat(item.Price),
 			fmt.Sprintf("%d", item.Vol),
 			fmt.Sprintf("%d", item.Num),
-			fmt.Sprintf("%d", item.BuyOrSell),
+			item.Action,
 		})
 	}
 	return rows
@@ -4815,11 +4800,11 @@ func rowsFromHistoryTransaction(items []proto.HistoryTransactionData) [][]string
 	rows := make([][]string, 0, len(items))
 	for _, item := range items {
 		rows = append(rows, []string{
-			item.Time.Format("2006-01-02 15:04"),
+			formatTradingTime(item.Time, "2006-01-02 15:04"),
 			formatFloat(item.Price),
 			fmt.Sprintf("%d", item.Vol),
 			fmt.Sprintf("%d", item.Num),
-			fmt.Sprintf("%d", item.BuyOrSell),
+			item.Action,
 		})
 	}
 	return rows
@@ -4827,13 +4812,14 @@ func rowsFromHistoryTransaction(items []proto.HistoryTransactionData) [][]string
 
 // rowsFromHistoryTransactionWithTrans 转换带买卖方向的历史逐笔成交条目为表格行。
 //
-// `items` 为待转换条目切片；返回行数与输入条目数一一对应，输入为空时返回非 `nil` 的空切片，每行列顺序由函数固定。
-func rowsFromHistoryTransactionWithTrans(items []proto.HistoryTransactionDataWithTrans) [][]string {
-	rows := make([][]string, 0, len(items))
-	for _, item := range items {
+// 交易日取自请求，成交时间精确到分钟，昨收取自响应头。
+func rowsFromHistoryTransactionWithTrans(reply *proto.GetHistoryTransactionDataWithTransReply) [][]string {
+	rows := make([][]string, 0, len(reply.List))
+	for _, item := range reply.List {
 		rows = append(rows, []string{
-			item.Time.Format("2006-01-02 15:04"),
+			formatTradingTime(item.Time, "2006-01-02 15:04"),
 			formatFloat(item.Price),
+			formatFloat(reply.PreClose),
 			fmt.Sprintf("%d", item.Vol),
 			fmt.Sprintf("%d", item.Num),
 			item.Action,
@@ -4851,7 +4837,7 @@ func rowsFromEncryptedQuotes(items []proto.EncryptedQuoteItem) [][]string {
 		rows = append(rows, []string{
 			fmt.Sprintf("%d", item.Market),
 			item.Code,
-			item.Time,
+			snapshotTime(item.Time),
 			formatFloat(item.Close),
 			formatFloat(item.PreClose),
 			formatFloat(item.Open),
@@ -4906,19 +4892,33 @@ func rowsFromServerInfo(item *proto.InfoReply) [][]string {
 	}
 }
 
-// rowsFromHistoryOrders 转换历史委托档位条目为表格行。
-//
-// `items` 为待转换条目切片；返回行数与输入条目数一一对应，输入为空时返回非 `nil` 的空切片，每行列顺序由函数固定。
-func rowsFromHistoryOrders(items []proto.HistoryOrderData) [][]string {
-	rows := make([][]string, 0, len(items))
-	for _, item := range items {
+// historyOrdersPayload 仅在沪深京完整 240 点序列上标注推算时间。
+func historyOrdersPayload(market uint8, date uint32, reply *proto.GetHistoryOrdersReply) queryPayload {
+	day := formatQueryDay(date)
+	regular := types.Market(market) <= types.MarketBJ && len(reply.List) == 240
+	notice := ""
+	if regular {
+		notice = stockMinuteNotice
+	}
+	rows := make([][]string, 0, len(reply.List))
+	for i, item := range reply.List {
+		clock := ""
+		if regular {
+			clock = stockMinuteEnd(i)
+		}
 		rows = append(rows, []string{
+			day,
+			clock,
 			formatFloat(item.Price),
+			formatFloat(reply.PreClose),
 			fmt.Sprintf("%d", item.Unknown),
 			fmt.Sprintf("%d", item.Vol),
 		})
 	}
-	return rows
+	return queryPayload{
+		columns: []string{"date", "time", "price", "pre_close", "unknown", "vol"},
+		rows:    rows, raw: reply, warning: notice,
+	}
 }
 
 // rowsFromAuction 转换集合竞价记录为表格行。
@@ -4988,16 +4988,18 @@ func rowsFromUnusual(items []proto.UnusualData) [][]string {
 			item.Desc,
 			item.Value,
 			fmt.Sprintf("%d", item.UnusualType),
+			formatAny(item.V1),
+			formatFloat(item.V2),
+			formatFloat(item.V3),
+			formatAny(item.V4),
+			formatAny(item.Flag),
 		})
 	}
 	return rows
 }
 
-// rowsFromVolumeProfile 把价位成交分布条目转换为表格行，末列附带整体换手率。
-//
-// `items` 为价位分布条目切片，每行依次为价位、成交量、主动买量、主动卖量；`turnover` 为
-// 响应返回的整体换手率（比率口径，单位随协议约定，语义待确认），同一数值附加到每一分布行末尾。
-func rowsFromVolumeProfile(items []proto.VolumeProfileItem, turnover float64) [][]string {
+// rowsFromVolumeProfile 为各档成交量附上整只证券的换手率（%）与快照更新时间。
+func rowsFromVolumeProfile(items []proto.VolumeProfileItem, turnover float64, serverTime string) [][]string {
 	rows := make([][]string, 0, len(items))
 	for _, item := range items {
 		rows = append(rows, []string{
@@ -5006,6 +5008,7 @@ func rowsFromVolumeProfile(items []proto.VolumeProfileItem, turnover float64) []
 			fmt.Sprintf("%d", item.Buy),
 			fmt.Sprintf("%d", item.Sell),
 			formatFloat(turnover),
+			snapshotTime(serverTime),
 		})
 	}
 	return rows
@@ -5022,7 +5025,7 @@ func rowsFromCompanyBundle(bundle *gotdx.CompanyInfoBundle) [][]string {
 	}
 	rows = append(rows, []string{"xdxr_count", fmt.Sprintf("%d", len(bundle.XDXR))})
 	if bundle.Finance != nil {
-		rows = append(rows, []string{"finance", fmt.Sprintf("updated=%d revenue=%.2f net_profit=%.2f", bundle.Finance.UpdatedDate, bundle.Finance.OperatingRevenue, bundle.Finance.NetProfit)})
+		rows = append(rows, []string{"finance", fmt.Sprintf("更新日期 %s 营业收入 %.2f 净利润 %.2f", formatQueryDay(bundle.Finance.UpdatedDate), bundle.Finance.OperatingRevenue, bundle.Finance.NetProfit)})
 	}
 	return rows
 }
@@ -5054,8 +5057,8 @@ func rowsFromFinanceInfo(item *proto.GetFinanceInfoReply) [][]string {
 	}
 	return [][]string{
 		{"code", item.Code},
-		{"updated_date", fmt.Sprintf("%d", item.UpdatedDate)},
-		{"ipo_date", fmt.Sprintf("%d", item.IPODate)},
+		{"updated_date", formatQueryDay(item.UpdatedDate)},
+		{"ipo_date", formatQueryDay(item.IPODate)},
 		{"total_shares", fmt.Sprintf("%.2f", item.TotalShares)},
 		{"float_shares", fmt.Sprintf("%.2f", item.FloatShares)},
 		{"eps", fmt.Sprintf("%.4f", item.EPS)},
@@ -5079,7 +5082,7 @@ func rowsFromXDXR(items []proto.XDXRItem) [][]string {
 	rows := make([][]string, 0, len(items))
 	for _, item := range items {
 		rows = append(rows, []string{
-			item.Date.Format("2006-01-02"),
+			formatTradingTime(item.Date, time.DateOnly),
 			fmt.Sprintf("%d", item.Category),
 			item.Name,
 			formatFloat32Ptr(item.Fenhong),
@@ -5149,7 +5152,7 @@ func rowsFromExQuotes(items []proto.ExQuoteItem) [][]string {
 	for _, item := range items {
 		rows = append(rows, []string{
 			item.Code,
-			item.Date,
+			validTradingDay(item.Date),
 			formatFloat(item.Close),
 			formatFloat(item.Open),
 			formatFloat(item.High),
@@ -5238,7 +5241,7 @@ func rowsFromExKLine(items []proto.ExKLineItem) [][]string {
 	rows := make([][]string, 0, len(items))
 	for _, item := range items {
 		rows = append(rows, []string{
-			item.DateTime.Format(time.DateTime),
+			formatTradingTime(item.DateTime, time.DateTime),
 			formatFloat(item.PreClose),
 			formatFloat(item.Open),
 			formatFloat(item.High),
@@ -5299,10 +5302,12 @@ func rowsFromExExperiment2488(items []proto.ExExperiment2488Item) [][]string {
 // rowsFromExTick 转换扩展市场分时图条目为表格行。
 //
 // `items` 为待转换条目切片；返回行数与输入条目数一一对应，输入为空时返回非 `nil` 的空切片，每行列顺序由函数固定。
-func rowsFromExTick(items []proto.ExTickChartData) [][]string {
+func rowsFromExTick(date string, items []proto.ExTickChartData) [][]string {
+	date = validTradingDay(date)
 	rows := make([][]string, 0, len(items))
 	for _, item := range items {
 		rows = append(rows, []string{
+			date,
 			item.Time,
 			formatFloat(item.Price),
 			formatFloat(item.Avg),
@@ -5315,10 +5320,12 @@ func rowsFromExTick(items []proto.ExTickChartData) [][]string {
 // rowsFromExHistoryTransaction 转换扩展市场历史逐笔成交条目为表格行。
 //
 // `items` 为待转换条目切片；返回行数与输入条目数一一对应，输入为空时返回非 `nil` 的空切片，每行列顺序由函数固定。
-func rowsFromExHistoryTransaction(items []proto.ExHistoryTransactionItem) [][]string {
+func rowsFromExHistoryTransaction(date string, items []proto.ExHistoryTransactionItem) [][]string {
+	date = validTradingDay(date)
 	rows := make([][]string, 0, len(items))
 	for _, item := range items {
 		rows = append(rows, []string{
+			date,
 			item.Time,
 			fmt.Sprintf("%d", item.Price),
 			fmt.Sprintf("%d", item.Vol),
@@ -5423,9 +5430,46 @@ func rowsFromMACBoardMemberQuotes(items []proto.MACBoardMemberQuoteItem) [][]str
 			formatFloat(item.RiseSpeed),
 			formatFloat(item.TurnoverRate),
 			formatFloat(item.PETTM),
+			formatAny(item.BoardStrength),
+			formatMACField("stock_tag_flags", item.StockTagFlags),
+			formatFloat(item.PreIOPV),
+			formatFloat(item.MainNetAmount),
 		})
 	}
 	return rows
+}
+
+const macSortHelp = "买一价=7 卖一价=8 成交量=9 成交额=10 涨跌幅=14 活跃度=47 10日涨幅=210"
+const macFilterHelp = "可按位组合。新股=1 科创=2 ST=4 创业=8 核准制互联互通=16 北交=32 核准制=64 注册制=128"
+
+// formatMACField 在原始编码旁显示股票标签、近日指标或封板状态。
+func formatMACField(name string, value any) string {
+	switch name {
+	case "server_update_date":
+		if n, ok := value.(uint32); ok {
+			return formatQueryDay(n)
+		}
+	case "server_update_time":
+		if n, ok := value.(uint32); ok {
+			return packedClock(n)
+		}
+	case "stock_tag_flags":
+		if flags, ok := value.(uint32); ok {
+			if labels := gotdx.DecodeMACStockTagFlags(flags); len(labels) > 0 {
+				return fmt.Sprintf("%d (%s)", flags, strings.Join(labels, "、"))
+			}
+		}
+	case "recent_indicator":
+		if code, ok := value.(float64); ok && code != 0 && float64(int32(code)) == code {
+			indicator := gotdx.MACRecentIndicator(code)
+			return fmt.Sprintf("%d (%s，%s)", indicator, indicator.DisplayName(), indicator.Polarity())
+		}
+	case "change_up_type":
+		if code, ok := value.(int32); ok {
+			return fmt.Sprintf("%d (%s)", code, gotdx.MACChangeUpType(code).DisplayName())
+		}
+	}
+	return formatAny(value)
 }
 
 // columnsFromMACBoardMemberQuotesDynamic 生成动态板块行情列名；`reply` 为 `nil` 时返回 `nil`。
@@ -5460,7 +5504,7 @@ func rowsFromMACBoardMemberQuotesDynamic(reply *proto.MACBoardMembersQuotesDynam
 			item.Name,
 		}
 		for _, field := range reply.ActiveFields {
-			row = append(row, formatAny(item.Values[field.Name]))
+			row = append(row, formatMACField(field.Name, item.Values[field.Name]))
 		}
 		rows = append(rows, row)
 	}
@@ -5497,7 +5541,7 @@ func rowsFromMACSymbolQuotes(reply *proto.MACSymbolQuotesReply) [][]string {
 			item.Name,
 		}
 		for _, field := range reply.ActiveFields {
-			row = append(row, formatAny(item.Values[field.Name]))
+			row = append(row, formatMACField(field.Name, item.Values[field.Name]))
 		}
 		rows = append(rows, row)
 	}
@@ -5544,6 +5588,7 @@ func rowsFromMACTransactions(items []proto.MACTransactionItem) [][]string {
 	rows := make([][]string, 0, len(items))
 	for _, item := range items {
 		rows = append(rows, []string{
+			formatTradingTime(item.Datetime, time.DateOnly),
 			item.Time,
 			formatFloat(item.Price),
 			fmt.Sprintf("%d", item.Vol),
@@ -5584,9 +5629,7 @@ func rowsFromMACCapitalFlow(reply *proto.MACCapitalFlowReply) [][]string {
 
 // rowsFromMACServerInfo 把 MAC 服务端信息响应转换为键值表格行；`reply` 为 `nil` 时返回 `nil`。
 //
-// 两段交易时段分别经 `formatMACTradingSessions` 拼接为可读文本；`TS1` 至 `TS3`、
-// `MarketParam1`、`MarketParam2` 等参数字段的具体业务含义语义待确认，按原始数值或十六进制
-// 文本展示。
+// TS1 至 TS3 按 HHMMSS 展示，具体业务含义待确认。原值在 Raw 中保留。
 func rowsFromMACServerInfo(reply *proto.MACServerInfoReply) [][]string {
 	if reply == nil {
 		return nil
@@ -5596,33 +5639,33 @@ func rowsFromMACServerInfo(reply *proto.MACServerInfoReply) [][]string {
 		{"flags", reply.FlagsHex},
 		{"tag", reply.Tag},
 		{"today", reply.Today},
-		{"ts1", fmt.Sprintf("%d", reply.TS1)},
+		{"ts1", packedClock(reply.TS1)},
 		{"sessions_1", formatMACTradingSessions(reply.Sessions1)},
 		{"sessions_2", formatMACTradingSessions(reply.Sessions2)},
 		{"flag", fmt.Sprintf("%d", reply.Flag)},
 		{"last_trading_day", reply.LastTradingDay},
-		{"ts2", fmt.Sprintf("%d", reply.TS2)},
+		{"ts2", packedClock(reply.TS2)},
 		{"last_trading_day_2", reply.LastTradingDay2},
-		{"ts3", fmt.Sprintf("%d", reply.TS3)},
+		{"ts3", packedClock(reply.TS3)},
 		{"market_param_1", fmt.Sprintf("%d", reply.MarketParam1)},
 		{"market_param_2", fmt.Sprintf("%d", reply.MarketParam2)},
 		{"extra", reply.ExtraHex},
 	}
 }
 
-// formatMACTradingSessions 把交易时段列表拼接为可读文本，时段之间以分号加空格分隔。
+// formatMACTradingSessions 拼接有效的交易时段，忽略等起止时间的占位项。
 //
-// `sessions` 为时段切片；每个时段输出 `开盘时间-收盘时间`，开盘与收盘分钟数同时为 0 的空时段
+// `sessions` 为时段切片；每个时段输出 `开盘时间-收盘时间`，开盘与收盘相同的空时段
 // 被跳过；全部为空时段时返回空字符串。
 func formatMACTradingSessions(sessions []proto.MACTradingSession) string {
 	parts := make([]string, 0, len(sessions))
 	for _, session := range sessions {
-		if session.OpenMinutes == 0 && session.CloseMinutes == 0 {
+		if session.OpenMinutes == session.CloseMinutes {
 			continue
 		}
-		parts = append(parts, session.Open+"-"+session.Close)
+		parts = append(parts, fmt.Sprintf("%02d:%02d-%02d:%02d", session.OpenMinutes/60, session.OpenMinutes%60, session.CloseMinutes/60, session.CloseMinutes%60))
 	}
-	return strings.Join(parts, "; ")
+	return strings.Join(parts, "、")
 }
 
 // rowsFromMACKLineOffset 把偏移 K 线响应转换为两行键值表格：总量与本次返回条数；`reply`
@@ -5672,20 +5715,20 @@ func rowsFromMACAuction(items []proto.MACAuctionItem) [][]string {
 // rowsFromMACTickCharts 按交易日遍历分时图，把每一天的全部分时点展平为表格行；`reply` 为
 // `nil` 时返回 `nil`。
 //
-// 每行依次为交易日、当日昨收、分时时间、价格、均价、成交量与一个含义语义待确认的占位数值；
-// 日期与昨收在同一天内重复附加到每个分时点行上。
+// 日期与昨收取自分时点所属的交易日。
 func rowsFromMACTickCharts(reply *proto.MACTickChartsReply) [][]string {
 	if reply == nil {
 		return nil
 	}
 	rows := make([][]string, 0)
 	for _, day := range reply.Charts {
+		date := validTradingDay(day.Date)
 		for _, tick := range day.Ticks {
 			rows = append(rows, []string{
-				day.Date,
-				formatFloat(day.PreClose),
+				date,
 				tick.Time,
 				formatFloat(tick.Price),
+				formatFloat(day.PreClose),
 				formatFloat(tick.Avg),
 				fmt.Sprintf("%d", tick.Vol),
 				fmt.Sprintf("%d", tick.Unknown),
@@ -5708,7 +5751,7 @@ func rowsFromMACSymbolInfo(reply *proto.MACSymbolInfoReply) [][]string {
 		fmt.Sprintf("%d", reply.Market),
 		reply.Code,
 		reply.Name,
-		reply.DateTime.Format(time.DateTime),
+		formatTradingTime(reply.DateTime, time.DateTime),
 		fmt.Sprintf("%d", reply.Activity),
 		formatFloat(reply.PreClose),
 		formatFloat(reply.Open),
@@ -5749,7 +5792,8 @@ func rowsFromMACMarketMonitor(items []proto.MACMarketMonitorItem) [][]string {
 			fmt.Sprintf("%d", item.V1),
 			formatFloat(item.V2),
 			formatFloat(item.V3),
-			formatFloat(item.V4),
+			strconv.FormatFloat(item.V4, 'f', 0, 64),
+			formatAny(item.Flag),
 		})
 	}
 	return rows
@@ -5839,7 +5883,7 @@ func payloadFromICFQSTable(raw map[string]any, tableIndex int) queryPayload {
 	}
 }
 
-// payloadFromICFQSListItems 把 ICFQS `ListItem` 结构组装为表格载荷。
+// payloadFromICFQSListItems 把 ICFQS 批量行情响应组装为表格载荷。
 //
 // `raw` 为接口返回的原始映射；列名与数据行由 `rowsFromICFQSListItems` 生成，原始响应整体放入
 // 载荷 `raw` 字段，并附带展示提示。
@@ -5849,7 +5893,7 @@ func payloadFromICFQSListItems(raw map[string]any) queryPayload {
 		columns: columns,
 		rows:    rows,
 		raw:     raw,
-		warning: "ICFQS 原始接口直接展示 ListItem，完整响应见 Raw。",
+		warning: "ICFQS 批量行情优先展示 ListItem，缺失时展示 ResultSets 中的行情表。完整响应见 Raw。",
 	}
 }
 
@@ -5882,7 +5926,7 @@ func rowsFromICFQSTable(raw map[string]any, tableIndex int) ([]string, [][]strin
 		row := make([]string, 0, len(columns))
 		for i := range columns {
 			if i < len(values) {
-				row = append(row, formatAny(values[i]))
+				row = append(row, displayICFQSTime(columns[i], values[i]))
 			} else {
 				row = append(row, "")
 			}
@@ -5933,29 +5977,14 @@ func columnsFromICFQSContent(rawRows []any) []string {
 	return columns
 }
 
-// rowsFromICFQSListItems 按 `ListHead` 表头解析 `ListItem` 列表，返回列名与数据行。
-//
-// `raw` 为接口原始映射；列名取自 `ListHead.ItemHead`，逐行取 `ListItem` 内 `Item` 数组对应位置
-// 的值并格式化，行长度不足时用空字符串补齐；表头或条目缺失时对应结果为空切片。
+// rowsFromICFQSListItems 按服务端列顺序展示批量行情，缺少的单元格显示为空白。
 func rowsFromICFQSListItems(raw map[string]any) ([]string, [][]string) {
-	head, _ := raw["ListHead"].(map[string]any)
-	rawHeads, _ := head["ItemHead"].([]any)
-	columns := make([]string, 0, len(rawHeads))
-	for _, rawHead := range rawHeads {
-		columns = append(columns, fmt.Sprint(rawHead))
-	}
-	rawItems, _ := raw["ListItem"].([]any)
-	rows := make([][]string, 0, len(rawItems))
-	for _, rawItem := range rawItems {
-		item, _ := rawItem.(map[string]any)
-		values, _ := item["Item"].([]any)
+	columns, quotes := gotdx.ICFQSFormatQuotes(raw)
+	rows := make([][]string, 0, len(quotes))
+	for _, quote := range quotes {
 		row := make([]string, 0, len(columns))
-		for i := range columns {
-			if i < len(values) {
-				row = append(row, formatAny(values[i]))
-			} else {
-				row = append(row, "")
-			}
+		for _, column := range columns {
+			row = append(row, displayICFQSTime(column, quote[column]))
 		}
 		rows = append(rows, row)
 	}
@@ -6015,7 +6044,7 @@ func rowsFromMACSymbolBars(items []proto.MACSymbolBar) [][]string {
 	rows := make([][]string, 0, len(items))
 	for _, item := range items {
 		rows = append(rows, []string{
-			item.DateTime.Format(time.DateTime),
+			formatTradingTime(item.DateTime, time.DateTime),
 			formatFloat(item.Open),
 			formatFloat(item.High),
 			formatFloat(item.Low),
@@ -6036,14 +6065,15 @@ func rowsFromMACSymbolBars(items []proto.MACSymbolBar) [][]string {
 func rowsFromSampling(preClose float64, prices []float64) [][]string {
 	rows := make([][]string, 0, len(prices))
 	for i, price := range prices {
-		change := ""
+		change, previous := "", ""
 		if preClose != 0 {
+			previous = formatFloat(preClose)
 			change = formatFloat(price - preClose)
 		}
 		rows = append(rows, []string{
 			fmt.Sprintf("%d", i),
 			formatFloat(price),
-			formatFloat(preClose),
+			previous,
 			change,
 		})
 	}

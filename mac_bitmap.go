@@ -124,7 +124,7 @@ const (
 	MACFieldStockFlagB          MACFieldBit = 0x78                      // 个股标志位 B，为 A 的副本
 	MACFieldAuctionVolRatio     MACFieldBit = 0x7a                      // 竞价昨比（映射表原文，语义待确认）
 	MACFieldPrevAmount          MACFieldBit = 0x7b                      // 昨日成交金额，单位元
-	MACFieldRecentIndicator     MACFieldBit = 0x7d                      // 近日指标提示（语义待确认）
+	MACFieldRecentIndicator     MACFieldBit = 0x7d                      // 近日指标提示，见 MACRecentIndicator
 	MACFieldBid3Price           MACFieldBit = 0x80                      // 买三报价
 	MACFieldBid4Price           MACFieldBit = 0x81                      // 买四报价
 	MACFieldBid5Price           MACFieldBit = 0x82                      // 买五报价

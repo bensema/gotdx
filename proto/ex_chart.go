@@ -202,7 +202,7 @@ func (obj *ExGetHistoryTickChart) ParseResponse(header *RespHeader, data []byte)
 	obj.reply.Name = Utf8ToGbk(data[1:24])
 	// 日期编号为 `YYYYMMDD` 整数，拆分后格式化为 `YYYY-MM-DD`。
 	dateRaw := binary.LittleEndian.Uint32(data[24:28])
-	obj.reply.Date = fmt.Sprintf("%04d-%02d-%02d", dateRaw/10000, (dateRaw%10000)/100, dateRaw%100)
+	obj.reply.Date = formatMarketYMD(dateRaw)
 	obj.reply.AvgPrice = float64(math.Float32frombits(binary.LittleEndian.Uint32(data[28:32])))
 	obj.reply.Count = binary.LittleEndian.Uint16(data[40:42])
 	// 分钟点区起始偏移。

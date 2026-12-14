@@ -40,7 +40,8 @@ func main() {
 		log.Fatalln(err)
 	}
 	for _, item := range unusual {
-		log.Printf("unusual code=%s time=%s desc=%s value=%s type=%d", item.Code, item.Time, item.Desc, item.Value, item.UnusualType)
+		log.Printf("unusual code=%s time=%s desc=%s value=%s type=%d raw=(v1=%d v2=%.2f v3=%.4f v4=%d flag=%d)",
+			item.Code, item.Time, item.Desc, item.Value, item.UnusualType, item.V1, item.V2, item.V3, item.V4, item.Flag)
 	}
 
 	// `market` 取 `types.MarketSZ`（深市），代码 `000001`；返回成交分布（量价分布）汇总与盘口快照。

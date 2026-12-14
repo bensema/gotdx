@@ -5,6 +5,7 @@ package main
 
 import (
 	"log"
+	"time"
 
 	"github.com/bensema/gotdx/examples/internal/exampleutil"
 	"github.com/bensema/gotdx/types"
@@ -23,7 +24,7 @@ func main() {
 		log.Fatalln(err)
 	}
 	for _, item := range stockItems {
-		log.Printf("stock code=%s time=%s price=%.2f open=%.2f high=%.2f low=%.2f vol=%d turnover=%.2f%%",
+		log.Printf("stock code=%s 快照更新=%s price=%.2f open=%.2f high=%.2f low=%.2f vol=%d turnover=%.2f%%",
 			item.Code, item.ServerTime, item.Price, item.Open, item.High, item.Low, item.Vol, item.Turnover)
 	}
 
@@ -34,7 +35,7 @@ func main() {
 		log.Fatalln(err)
 	}
 	for _, item := range bars {
-		log.Printf("stock_kline time=%s close=%.2f vol=%.0f turnover=%.2f%%", item.DateTime, item.Close, item.Vol, item.Turnover)
+		log.Printf("stock_kline date=%s close=%.2f vol=%.0f turnover=%.2f%%", item.DateTime.Format(time.DateOnly), item.Close, item.Vol, item.Turnover)
 	}
 
 	// 类别序列与代码序列按下标一一对应：`ExCategoryUSStock`（美股）对应 `TSLA`，`ExCategoryHKStock`（港股）对应 `09988`。

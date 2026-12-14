@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"time"
 
 	"github.com/bensema/gotdx/examples/internal/exampleutil"
 	"github.com/bensema/gotdx/types"
@@ -20,7 +21,7 @@ func main() {
 	if err != nil {
 		log.Fatalln(err)
 	}
-	log.Printf("index_info code=%s time=%s close=%.2f open=%.2f high=%.2f low=%.2f up=%d down=%d",
+	log.Printf("index_info code=%s 快照更新=%s close=%.2f open=%.2f high=%.2f low=%.2f up=%d down=%d",
 		info.Code, info.ServerTime, info.Close, info.Open, info.High, info.Low, info.UpCount, info.DownCount)
 
 	// 查询同一指数的动量数值序列；返回整段数值序列，示例仅打印序列长度与最后一个取值。
@@ -37,7 +38,7 @@ func main() {
 		log.Fatalln(err)
 	}
 	for _, item := range bars.List {
-		log.Printf("index_bar time=%s close=%.2f high=%.2f low=%.2f", item.DateTime, item.Close, item.High, item.Low)
+		log.Printf("index_bar date=%s close=%.2f high=%.2f low=%.2f", item.DateTime.Format(time.DateOnly), item.Close, item.High, item.Low)
 	}
 
 	// 分时采样接口在部分主站主机上不可用，先逐个主机尝试再决定是否打印结果。

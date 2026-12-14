@@ -689,6 +689,24 @@ func TestGetIndexMomentumBuildRequestAndParseResponse(t *testing.T) {
 	}
 }
 
+func TestChartSamplingCountFromPriceHeader(t *testing.T) {
+	// 偏移 34 与 40 的值不一定相同。只有偏移 40 的点数控制本次价格序列。
+	for _, tc := range []struct{ first, count, available, want uint16 }{
+		{1, 3, 3, 3}, {61, 2, 4, 2}, {61, 3, 2, 2}, {61, 0, 0, 0},
+	} {
+		data := make([]byte, 42+4*tc.available)
+		binary.LittleEndian.PutUint16(data[34:], tc.first)
+		binary.LittleEndian.PutUint16(data[40:], tc.count)
+		msg := NewGetChartSampling(nil)
+		if err := msg.ParseResponse(&RespHeader{}, data); err != nil {
+			t.Fatal(err)
+		}
+		if got := msg.Response(); got.Count != tc.want || len(got.Prices) != int(tc.want) {
+			t.Errorf("%+v: count=%d prices=%d", tc, got.Count, len(got.Prices))
+		}
+	}
+}
+
 func TestGetChartSamplingBuildRequestAndParseResponse(t *testing.T) {
 	msg := NewGetChartSampling(&GetChartSamplingRequest{
 		Market: 1,
@@ -699,6 +717,11 @@ func TestGetChartSamplingBuildRequestAndParseResponse(t *testing.T) {
 	header := readReqHeader(t, raw)
 	if header.Method != KMSG_CHARTSAMPLING {
 		t.Fatalf("unexpected method: %#x", header.Method)
+	}
+	// 图表抽样请求的长度字段包含末尾的一个保留零字节。
+	if len(raw) != 49 || binary.LittleEndian.Uint16(raw[6:8]) != 39 ||
+		binary.LittleEndian.Uint16(raw[8:10]) != 39 || raw[48] != 0 {
+		t.Fatalf("unexpected sampling frame %x", raw)
 	}
 
 	buf := new(bytes.Buffer)
@@ -717,7 +740,7 @@ func TestGetChartSamplingBuildRequestAndParseResponse(t *testing.T) {
 	if err := binary.Write(buf, binary.LittleEndian, math.Float32bits(12.34)); err != nil {
 		t.Fatal(err)
 	}
-	if err := binary.Write(buf, binary.LittleEndian, uint16(0)); err != nil {
+	if err := binary.Write(buf, binary.LittleEndian, uint16(2)); err != nil {
 		t.Fatal(err)
 	}
 	if err := binary.Write(buf, binary.LittleEndian, math.Float32bits(12.35)); err != nil {
@@ -869,6 +892,61 @@ func TestGetUnusualBuildRequestAndParseResponse(t *testing.T) {
 	item := msg.Response().List[0]
 	if item.Code != "600000" || item.Time != "09:30:15" || item.Desc != "加速拉升" || item.Value != "1.23%" || item.UnusualType != 0x04 {
 		t.Fatalf("unexpected unusual item: %+v", item)
+	}
+}
+
+func TestUnusualUnsignedV4(t *testing.T) {
+	// 同一条大单托盘记录在主站和 MAC 上共用 <B2fI 负载。末四字节若按 float32 解码会得到 NaN。
+	data := []byte{
+		1, 0,
+		1, 0, '6', '0', '0', '0', '0', '0', 0, 0x10, 0, 12, 0, 0, 0,
+		1, 0, 0, 0xa0, 0x3f, 0, 0, 0x48, 0x41, 0xff, 0xff, 0xff, 0xff,
+		7, 9, 0xc7, 0x0b,
+	}
+	const want = "4294967295.00/12.50"
+	main := NewGetUnusual(nil)
+	if err := main.ParseResponse(&RespHeader{}, data); err != nil {
+		t.Fatal(err)
+	}
+	if got := main.Response().List[0]; got.Desc != "大单托盘" || got.Value != want ||
+		got.V1 != 1 || got.V2 != 1.25 || got.V3 != 12.5 || got.V4 != 4294967295 || got.Flag != 7 {
+		t.Errorf("unexpected main record: %+v", got)
+	}
+	mac := NewMACMarketMonitor(nil)
+	if err := mac.ParseResponse(&RespHeader{}, data); err != nil {
+		t.Fatal(err)
+	}
+	if got := mac.Response().List[0]; got.Desc != "大单托盘" || got.Value != want ||
+		got.V1 != 1 || got.V2 != 1.25 || got.V3 != 12.5 || got.V4 != 4294967295 || got.Flag != 7 {
+		t.Errorf("unexpected MAC record: %+v", got)
+	}
+}
+
+func TestUnusualLimitSubtype(t *testing.T) {
+	data := make([]byte, 34)
+	data[0] = 1
+	record := data[2:]
+	record[9] = 0x14
+	record[15], record[16] = 1, 2
+	binary.LittleEndian.PutUint32(record[17:21], math.Float32bits(12.5))
+	binary.LittleEndian.PutUint32(record[21:25], math.Float32bits(100))
+	copy(record[25:28], []byte{1, 2, 3})
+	msg := NewMACMarketMonitor(nil)
+	if err := msg.ParseResponse(&RespHeader{}, data); err != nil {
+		t.Fatal(err)
+	}
+	got := msg.Response().List[0]
+	// 末尾四字节与第二个浮点数的最后一字节重叠。
+	if got.Desc != "封跌停板" || got.Value != "12.50/100.00" || got.V2 != 12.5 || got.V3 != 100 || got.V4 != 0x03020142 {
+		t.Errorf("unexpected limit record: %+v", got)
+	}
+}
+
+func TestGetUnusualTruncatedResponse(t *testing.T) {
+	for _, data := range [][]byte{nil, {1}, {1, 0, 0}} {
+		if err := NewGetUnusual(nil).ParseResponse(&RespHeader{}, data); err == nil {
+			t.Errorf("expected truncated response error for %x", data)
+		}
 	}
 }
 

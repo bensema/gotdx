@@ -106,6 +106,9 @@ func (obj *GetAuction) ParseResponse(header *RespHeader, data []byte) error {
 	obj.respHeader = header
 
 	// 报文头：2 字节记录条数。
+	if len(data) < 2 {
+		return io.ErrUnexpectedEOF
+	}
 	if err := binary.Read(bytes.NewBuffer(data[:2]), binary.LittleEndian, &obj.reply.Count); err != nil {
 		return err
 	}
@@ -127,6 +130,9 @@ func (obj *GetAuction) ParseResponse(header *RespHeader, data []byte) error {
 		// unmatched := binary.LittleEndian.Uint32(data[base+10 : base+14])
 		// 第 15 字节为秒，与还原出的时分组合成时间字符串。
 		second := data[base+15]
+		if timeRaw >= 24*60 || second >= 60 {
+			return fmt.Errorf("invalid auction time at item %d", i)
+		}
 		// 10:14 为有符号未匹配量，符号区分买卖方向。
 		unmatchedRaw := int32(binary.LittleEndian.Uint32(data[base+10 : base+14]))
 		var flag int8 = 1 // 默认买单

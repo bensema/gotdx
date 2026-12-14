@@ -49,6 +49,16 @@ func TestMACFieldAliases(t *testing.T) {
 	}
 }
 
+func TestMACBoardSortCodes(t *testing.T) {
+	if MACSortBid != 7 || MACSortAsk != 8 || MACSortVolume != 9 || MACSortTotalAmount != 10 ||
+		MACSortActivity != 47 || MACSortChange10DPct != 210 {
+		t.Fatal("unexpected MAC board sort codes")
+	}
+	if MACSortVol != MACSortBid || MACSortAmount != MACSortAsk {
+		t.Fatal("legacy MAC sort codes changed")
+	}
+}
+
 func TestMACBoardMembersQuotesRequestBitmap(t *testing.T) {
 	// 请求位图在字段位图之外追加板块过滤标志位与扩展控制位。
 	bitmap := MACFieldBitmap(MACFieldMainNetRatio, MACFieldChangeAt1000)
@@ -58,9 +68,9 @@ func TestMACBoardMembersQuotesRequestBitmap(t *testing.T) {
 	if requestBitmap[0x6c/8]&(1<<(0x6c%8)) == 0 {
 		t.Fatalf("main net ratio bit missing: %x", requestBitmap)
 	}
-	// 字段位 `0x90` 落在第 `0x90/8` 字节，位内偏移为 `0x90%8`。
-	if requestBitmap[0x90/8]&(1<<(0x90%8)) == 0 {
-		t.Fatalf("change-at-1000 bit missing: %x", requestBitmap)
+	// 个股可以选 0x90，板块请求的同一位置属于控制区。
+	if bitmap[18] != 1 || requestBitmap[18] != 0 {
+		t.Fatalf("symbol bitmap=%x board bitmap=%x", bitmap, requestBitmap)
 	}
 	if requestBitmap[17] != MACFilterFlags(MACFilterKCB, MACFilterST, MACFilterBJ) { // 第 17 字节为板块过滤标志位
 		t.Fatalf("unexpected filter byte: %#x", requestBitmap[17])

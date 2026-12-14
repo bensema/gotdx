@@ -34,13 +34,18 @@ type GetUnusualReply struct {
 
 // UnusualData 表示一条主力监控异动事件，包含证券、时间、类型与展示描述。
 type UnusualData struct {
-	Index       uint16 // 事件序号，2 字节`uint16`。
-	Market      uint16 // 市场代码，2 字节`uint16`。
-	Code        string // 6 字节定长证券代码，按 `GBK` 还原。
-	Time        string // 异动时间，格式为时:分:秒，由小时与打包的分秒拆分。
-	Desc        string // 异动描述中文文字，按事件类型映射得到。
-	Value       string // 异动展示数值文字，按事件类型格式化得到。
-	UnusualType uint8  // 异动类型原始编码，1 字节无符号整数。
+	Index       uint16  // 事件序号，2 字节`uint16`。
+	Market      uint16  // 市场代码，2 字节`uint16`。
+	Code        string  // 6 字节定长证券代码，按 `GBK` 还原。
+	Time        string  // 异动时间，格式为时:分:秒，由小时与打包的分秒拆分。
+	Desc        string  // 异动描述中文文字，按事件类型映射得到。
+	Value       string  // 异动展示数值文字，按事件类型格式化得到。
+	UnusualType uint8   // 异动类型原始编码，1 字节无符号整数。
+	V1          uint8   // 方向或子类型标志。
+	V2          float64 // 异动负载中的第一个单精度浮点数。
+	V3          float64 // 异动负载中的第二个单精度浮点数。
+	V4          uint32  // 异动负载末尾的无符号整数。
+	Flag        uint8   // 负载之后的标志字节。
 }
 
 // NewGetUnusual 构造主力监控异动查询对象。
@@ -96,9 +101,10 @@ func (obj *GetUnusual) ParseResponse(header *RespHeader, data []byte) error {
 	obj.respHeader = header
 
 	// 头部 2 字节：事件条数。
-	if err := binary.Read(bytes.NewBuffer(data[:2]), binary.LittleEndian, &obj.reply.Count); err != nil {
-		return err
+	if len(data) < 2 {
+		return io.ErrUnexpectedEOF
 	}
+	obj.reply.Count = binary.LittleEndian.Uint16(data[:2])
 
 	for i := uint16(0); i < obj.reply.Count; i++ {
 		// 第 i 条记录起始位置：跳过头部 2 字节后每条定长 32 字节。
@@ -107,29 +113,7 @@ func (obj *GetUnusual) ParseResponse(header *RespHeader, data []byte) error {
 			return io.ErrUnexpectedEOF
 		}
 
-		// 偏移 0：2 字节市场代码。
-		market := binary.LittleEndian.Uint16(data[base : base+2])
-		// 偏移 2：6 字节定长证券代码，按 `GBK` 还原。
-		code := Utf8ToGbk(data[base+2 : base+8])
-		// 偏移 9：1 字节事件类型原始编码。
-		eventType := data[base+9]
-		// 偏移 11：2 字节事件序号。
-		index := binary.LittleEndian.Uint16(data[base+11 : base+13])
-		// 偏移 15 起 13 字节类型负载，按事件类型码解析出中文描述与展示数值。
-		desc, value := unpackUnusualByType(eventType, data[base+15:base+28])
-		// 小时存于；分钟与秒打包在的无符号短整数中，按整除 100 与取余 100 拆分。
-		hour := int(data[base+29])
-		minuteSec := int(binary.LittleEndian.Uint16(data[base+30 : base+32]))
-
-		obj.reply.List = append(obj.reply.List, UnusualData{
-			Index:       index,
-			Market:      market,
-			Code:        code,
-			Time:        fmt.Sprintf("%02d:%02d:%02d", hour, minuteSec/100, minuteSec%100),
-			Desc:        desc,
-			Value:       value,
-			UnusualType: eventType,
-		})
+		obj.reply.List = append(obj.reply.List, decodeUnusualRecord(data[base:base+32]))
 	}
 
 	return nil
@@ -140,25 +124,34 @@ func (obj *GetUnusual) Response() *GetUnusualReply {
 	return obj.reply
 }
 
-// unpackUnusualByType 按事件类型码解析类型负载，返回中文描述与展示数值。
-//
-// 参数 `eventType` 为事件类型原始编码，`data` 为该事件对应的类型负载字节；
-// 返回描述文字与格式化后的展示数值，无法识别的类型或负载长度不足时返回空描述
-// 与空值。
-func unpackUnusualByType(eventType byte, data []byte) (string, string) {
-	// 负载不足 13 字节时无法取齐四个字段，安全返回空。
-	if len(data) < 13 {
-		return "", ""
+// decodeUnusualRecord 解码主站和 MAC 共用的 32 字节异动记录，调用方已检查长度。
+func decodeUnusualRecord(record []byte) UnusualData {
+	minuteSec := binary.LittleEndian.Uint16(record[30:32])
+	item := UnusualData{
+		Index:       binary.LittleEndian.Uint16(record[11:13]),
+		Market:      binary.LittleEndian.Uint16(record[:2]),
+		Code:        Utf8ToGbk(record[2:8]),
+		Time:        formatMarketHMS(int(record[29]), int(minuteSec/100), int(minuteSec%100)),
+		UnusualType: record[9],
+		V1:          record[15],
+		V4:          binary.LittleEndian.Uint32(record[24:28]),
+		Flag:        record[28],
 	}
+	// 涨跌停记录多一个子类型字节，其两个浮点数各后移一字节。V4 仍取负载末四字节。
+	offset := 16
+	if item.UnusualType == 0x14 {
+		offset++
+	}
+	item.V2 = float64(math.Float32frombits(binary.LittleEndian.Uint32(record[offset : offset+4])))
+	item.V3 = float64(math.Float32frombits(binary.LittleEndian.Uint32(record[offset+4 : offset+8])))
+	item.Desc, item.Value = item.formatUnusual(record[16])
+	return item
+}
 
-	// 首字节为方向或子类型标志。
-	v1 := data[0]
-	// 其余三段为 4 字节的单精度浮点数。
-	v2 := math.Float32frombits(binary.LittleEndian.Uint32(data[1:5]))
-	v3 := math.Float32frombits(binary.LittleEndian.Uint32(data[5:9]))
-	v4 := math.Float32frombits(binary.LittleEndian.Uint32(data[9:13]))
-
-	switch eventType {
+// formatUnusual 返回中文描述与展示数值，subType 仅用于涨跌停事件。
+func (item *UnusualData) formatUnusual(subType byte) (string, string) {
+	v1, v2, v3 := item.V1, item.V2, item.V3
+	switch item.UnusualType {
 	case 0x03:
 		if v1 == 0x00 {
 			return "主力买入", fmt.Sprintf("%.2f/%.2f", v2, v3)
@@ -192,7 +185,7 @@ func unpackUnusualByType(eventType byte, data []byte) (string, string) {
 	case 0x0c:
 		return "区间缩量", ""
 	case 0x10:
-		return "大单托盘", fmt.Sprintf("%.2f/%.2f", v4, v3)
+		return "大单托盘", fmt.Sprintf("%.2f/%.2f", float64(item.V4), v3)
 	case 0x11:
 		return "大单压盘", fmt.Sprintf("%.2f/%.2f", v2, v3)
 	case 0x12:
@@ -200,14 +193,6 @@ func unpackUnusualByType(eventType byte, data []byte) (string, string) {
 	case 0x13:
 		return "竞价试买", fmt.Sprintf("%.2f/%.2f", v2, v3)
 	case 0x14:
-		// 涨跌停类事件需要更短的子负载（10 字节），长度不足直接返回空。
-		if len(data) < 10 {
-			return "", ""
-		}
-		// 子类型码位于负载偏移 1；后两段为偏移 2 与 6 起的 4 字节单精度浮点数。
-		subType := data[1]
-		uv2 := math.Float32frombits(binary.LittleEndian.Uint32(data[2:6]))
-		uv3 := math.Float32frombits(binary.LittleEndian.Uint32(data[6:10]))
 		// 首字节非零表示下跌方向，决定文案中涨与跌的措辞。
 		direction := "涨"
 		if v1 != 0x00 {
@@ -224,7 +209,7 @@ func unpackUnusualByType(eventType byte, data []byte) (string, string) {
 		case 0x05:
 			desc = "打开" + direction + "停"
 		}
-		return desc, fmt.Sprintf("%.2f/%.2f", uv2, uv3)
+		return desc, fmt.Sprintf("%.2f/%.2f", v2, v3)
 	case 0x15:
 		desc := "尾盘打压"
 		switch v1 {

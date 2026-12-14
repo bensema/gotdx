@@ -185,7 +185,7 @@ func (obj *GetQuotesEncrypt) ParseResponse(header *RespHeader, data []byte) erro
 		item.Open = float64(closeRaw+openDiff) / 100.0
 		item.High = float64(closeRaw+highDiff) / 100.0
 		item.Low = float64(closeRaw+lowDiff) / 100.0
-		item.Time = fmt.Sprintf("%02d:%02d:%02d", timeRaw/10000, (timeRaw/100)%100, timeRaw%100)
+		item.Time = formatMarketHMS(int(timeRaw/10000), int(timeRaw/100%100), int(timeRaw%100))
 		obj.reply.List = append(obj.reply.List, item)
 	}
 	return nil

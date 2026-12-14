@@ -747,7 +747,7 @@ func (obj *ExGetKLine2) ParseResponse(header *RespHeader, data []byte) error {
 		}
 		dateNum := binary.LittleEndian.Uint32(data[pos : pos+4])
 		// 日期编号按周期类型解码为时间戳，解码失败直接终止解析。
-		ts, ok := decodeDateNum(obj.reply.Period, dateNum, false)
+		ts, ok := decodeExBarTime(obj.reply.Category, obj.reply.Period, dateNum)
 		if !ok {
 			return fmt.Errorf("invalid ex kline2 datetime: %d", dateNum)
 		}

@@ -346,8 +346,10 @@ func TestMACBoardMembersQuotesBuildRequestAndParseResponse(t *testing.T) {
 	if err := binary.Write(buf, binary.LittleEndian, uint32(1600)); err != nil {
 		t.Fatal(err)
 	}
-	writeMACFloat32(t, buf, 17) // 槽位 16 指标 `Unknown23`，语义待确认
-	writeMACFloat32(t, buf, 18) // 股息率
+	if err := binary.Write(buf, binary.LittleEndian, int32(-17)); err != nil {
+		t.Fatal(err)
+	}
+	writeMACFloat32(t, buf, 18) // 每股股息
 	if err := binary.Write(buf, binary.LittleEndian, uint32(321)); err != nil {
 		t.Fatal(err)
 	}
@@ -366,14 +368,14 @@ func TestMACBoardMembersQuotesBuildRequestAndParseResponse(t *testing.T) {
 	if err := binary.Write(buf, binary.LittleEndian, uint32(26)); err != nil {
 		t.Fatal(err)
 	}
-	writeMACFloat32(t, buf, 27) // 槽位 26 指标 `PreIPOV`，原始语义待确认
+	writeMACFloat32(t, buf, 27) // 昨 IOPV
 	writeMACFloat32(t, buf, 28) // 涨速百分比
 	if err := binary.Write(buf, binary.LittleEndian, uint32(29)); err != nil {
 		t.Fatal(err)
 	}
 	writeMACFloat32(t, buf, 30) // 市盈率`TTM`
 	writeMACFloat32(t, buf, 31) // 市盈率静
-	writeMACFloat32(t, buf, 32) // 槽位 31 末槽位 `UnknownClosePrice`，语义待确认
+	writeMACFloat32(t, buf, 32) // 主力净流入
 
 	if err := msg.ParseResponse(&RespHeader{}, buf.Bytes()); err != nil {
 		t.Fatalf("parse response failed: %v", err)
@@ -392,11 +394,68 @@ func TestMACBoardMembersQuotesBuildRequestAndParseResponse(t *testing.T) {
 	if item.SpeedPct != 28 || item.RiseSpeed != 28 || item.PEStatic != 31 || item.PETTM != 30 {
 		t.Fatalf("unexpected corrected metrics: %+v", item)
 	}
-	if item.NetAssets != 12 || item.ActionPrice != 13 || item.Unknown23 != 17 || item.Turnover != 20 {
+	if item.BoardStrength != -17 || item.Unknown23 != -17 || item.Zero17 != -17 ||
+		item.StockTagFlags != 21 || item.SomeBitmap != 21 || item.PreIOPV != 27 ||
+		item.PreIPOV != 27 || item.MainNetAmount != 32 || item.UnknownClosePrice != 32 {
+		t.Fatalf("unexpected fixed quote fields: %+v", item)
+	}
+	if item.NetAssets != 12 || item.ActionPrice != 13 || item.Turnover != 20 {
 		t.Fatalf("unexpected aligned aliases: %+v", item)
 	}
 	if item.DividendYield != 18 || item.FlagKCB != 29 || item.KCBFlag != 29 || item.LotSizeBoardSymbol != "880226" {
 		t.Fatalf("unexpected metrics: %+v", item)
+	}
+}
+
+func TestMACDynamicFloatSharesAndPreIOPV(t *testing.T) {
+	// 同一响应既有流通股本 (0x0b)，也有昨 IOPV (0x24)。旧别名不能覆盖真实字段。
+	data := make([]byte, 26+68+8)
+	data[1], data[4] = 8, 16
+	data[20], data[24] = 1, 1
+	binary.LittleEndian.PutUint32(data[94:], math.Float32bits(12345))
+	binary.LittleEndian.PutUint32(data[98:], math.Float32bits(1.25))
+	board := NewMACBoardMembersQuotesDynamic(nil)
+	symbol := NewMACSymbolQuotes(nil)
+	if err := board.ParseResponse(&RespHeader{}, data); err != nil {
+		t.Fatal(err)
+	}
+	if err := symbol.ParseResponse(&RespHeader{}, data); err != nil {
+		t.Fatal(err)
+	}
+	for _, values := range []map[string]any{board.Response().Stocks[0].Values, symbol.Response().Stocks[0].Values} {
+		if values["float_shares"] != 12345.0 || values["pre_iopv"] != 1.25 || values["pre_ipov"] != 1.25 {
+			t.Errorf("unexpected values: %v", values)
+		}
+	}
+}
+
+func TestMACBoardMembersControlBytes(t *testing.T) {
+	// 0x122c 的末四字节是控制区，不能直接透传 0x122b 的字段位图。
+	var fields [20]byte
+	for i := range fields {
+		fields[i] = 0xff
+	}
+	board := NewMACBoardMembersQuotesDynamic(&MACBoardMembersQuotesDynamicRequest{
+		FieldBitmap: fields, Filter: 0x24, SortType: 0xd2, PageSize: 10,
+	})
+	body := mustBuildRequest(t, board)[12:]
+	if !bytes.Equal(body[23:39], fields[:16]) || !bytes.Equal(body[39:], []byte{0, 0x24, 0, 1}) {
+		t.Errorf("board bitmap = %x", body[23:])
+	}
+	if binary.LittleEndian.Uint16(body[13:15]) != 0xd2 {
+		t.Errorf("10 day sort = %x", body[13:15])
+	}
+	symbol := NewMACSymbolQuotes(&MACSymbolQuotesRequest{FieldBitmap: fields})
+	if got := mustBuildRequest(t, symbol)[12:32]; !bytes.Equal(got, fields[:]) {
+		t.Errorf("symbol bitmap = %x", got)
+	}
+	for name, raw := range map[string][]byte{
+		"members": mustBuildRequest(t, NewMACBoardMembers(&MACBoardMembersRequest{})),
+		"quotes":  mustBuildRequest(t, NewMACBoardMembersQuotes(&MACBoardMembersQuotesRequest{})),
+	} {
+		if !bytes.Equal(raw[12+39:], []byte{0, 0, 0, 1}) {
+			t.Errorf("%s controls = %x", name, raw[12+39:])
+		}
 	}
 }
 
@@ -849,7 +908,7 @@ func TestMACMarketMonitorBuildRequestAndParseResponse(t *testing.T) {
 	item[15] = 1
 	binary.LittleEndian.PutUint32(item[16:20], math.Float32bits(2.5))
 	binary.LittleEndian.PutUint32(item[20:24], math.Float32bits(0.032))
-	binary.LittleEndian.PutUint32(item[24:28], math.Float32bits(7.7))
+	binary.LittleEndian.PutUint32(item[24:28], 12345)
 	item[29] = 14
 	binary.LittleEndian.PutUint16(item[30:32], 3015)
 	buf.Write(item)
@@ -871,7 +930,9 @@ func TestMACMarketMonitorBuildRequestAndParseResponse(t *testing.T) {
 	}
 	assertNearFloat64(t, got.V2, 2.5, "v2")
 	assertNearFloat64(t, got.V3, 0.032, "v3")
-	assertNearFloat64(t, got.V4, 7.7, "v4")
+	if got.V4 != 12345 {
+		t.Fatalf("unexpected v4: %v", got.V4)
+	}
 }
 
 func TestMACTransactionsBuildRequestAndParseResponse(t *testing.T) {

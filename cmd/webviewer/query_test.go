@@ -121,12 +121,17 @@ func TestRowsFromUnusualIncludesUnusualType(t *testing.T) {
 		Desc:        "加速拉升",
 		Value:       "1.23%",
 		UnusualType: 4,
+		V1:          1, V2: 1.25, V3: 2.5, V4: 4294967295, Flag: 7,
 	}})
 	if len(rows) != 1 {
 		t.Fatalf("unexpected rows len: %d", len(rows))
 	}
-	if len(rows[0]) != 7 || rows[0][6] != "4" {
+	if len(rows[0]) != 12 || strings.Join(rows[0][6:], ",") != "4,1,1.25,2.50,4294967295,7" {
 		t.Fatalf("unexpected unusual row: %#v", rows[0])
+	}
+	mac := rowsFromMACMarketMonitor([]proto.MACMarketMonitorItem{{V4: 4294967295, Flag: 7}})
+	if len(mac[0]) != 13 || mac[0][11] != "4294967295" || mac[0][12] != "7" {
+		t.Fatalf("unexpected MAC unusual row: %#v", mac[0])
 	}
 }
 
@@ -143,7 +148,7 @@ func TestRowsIncludeTurnoverColumns(t *testing.T) {
 		Amount:     1000,
 		Turnover:   1.23,
 	}})
-	if len(detailRows) != 1 || len(detailRows[0]) != 10 || detailRows[0][9] != "1.23" {
+	if len(detailRows) != 1 || len(detailRows[0]) != 12 || detailRows[0][10] != "1.23" || detailRows[0][3] != "09:30:00" {
 		t.Fatalf("unexpected quote detail rows: %#v", detailRows)
 	}
 
@@ -157,7 +162,7 @@ func TestRowsIncludeTurnoverColumns(t *testing.T) {
 		RiseSpeed: 0.56,
 		Turnover:  2.34,
 	}})
-	if len(listRows) != 1 || len(listRows[0]) != 9 || listRows[0][8] != "2.34" {
+	if len(listRows) != 1 || len(listRows[0]) != 11 || listRows[0][10] != "2.34" {
 		t.Fatalf("unexpected quote list rows: %#v", listRows)
 	}
 
@@ -180,8 +185,8 @@ func TestRowsIncludeTurnoverColumns(t *testing.T) {
 		Vol:   100,
 		Buy:   60,
 		Sell:  40,
-	}}, 4.56)
-	if len(profileRows) != 1 || len(profileRows[0]) != 5 || profileRows[0][4] != "4.56" {
+	}}, 4.56, "15:33:12.000")
+	if len(profileRows) != 1 || len(profileRows[0]) != 6 || profileRows[0][4] != "4.56" || profileRows[0][5] != "15:33:12" {
 		t.Fatalf("unexpected volume profile rows: %#v", profileRows)
 	}
 }
@@ -298,6 +303,47 @@ func TestRowsFromMACBoardMemberQuotesDynamic(t *testing.T) {
 	}
 }
 
+func TestMACBoardFilterParams(t *testing.T) {
+	for _, key := range []string{"mac_board_members", "mac_board_members_quotes", "mac_board_members_quotes_dynamic"} {
+		def := methodMap[key]
+		found := false
+		for _, param := range def.Params {
+			if param.Key == "exclude_filter" && param.Default == "0" {
+				found = true
+			}
+		}
+		if !found {
+			t.Fatalf("%s missing exclude_filter", key)
+		}
+		if _, _, err := runMethod(def, map[string]string{"exclude_filter": "256"}); err == nil || !strings.Contains(err.Error(), "exclude_filter") {
+			t.Errorf("%s invalid filter error: %v", key, err)
+		}
+	}
+}
+
+func TestMACQuoteLabels(t *testing.T) {
+	fields := []proto.MACDynamicFieldDef{{Name: "stock_tag_flags"}, {Name: "recent_indicator"}, {Name: "change_up_type"}}
+	values := map[string]any{"stock_tag_flags": uint32(6), "recent_indicator": 80.0, "change_up_type": int32(9)}
+	symbols := rowsFromMACSymbolQuotes(&proto.MACSymbolQuotesReply{
+		ActiveFields: fields, Stocks: []proto.MACSymbolQuoteItem{{Values: values}},
+	})
+	members := rowsFromMACBoardMemberQuotesDynamic(&proto.MACBoardMembersQuotesDynamicReply{
+		ActiveFields: fields, Stocks: []proto.MACBoardMemberQuoteDynamicItem{{Values: values}},
+	})
+	for _, row := range [][]string{symbols[0], members[0]} {
+		if row[3] != "6 (融资融券、沪港通)" || row[4] != "80 (价量齐升，多头)" || row[5] != "9 (炸板)" {
+			t.Errorf("unexpected quote fields: %v", row)
+		}
+	}
+	if formatMACField("recent_indicator", 80.5) != "80.50" || formatMACField("change_up_type", nil) != "" {
+		t.Fatal("invalid or absent indicators should not get a label")
+	}
+	fixed := rowsFromMACBoardMemberQuotes([]proto.MACBoardMemberQuoteItem{{BoardStrength: -12, StockTagFlags: 6, PreIOPV: 1.25, MainNetAmount: 1234}})
+	if len(fixed[0]) != 12 || strings.Join(fixed[0][8:], ",") != "-12,6 (融资融券、沪港通),1.25,1234.00" {
+		t.Fatalf("unexpected fixed fields: %v", fixed)
+	}
+}
+
 func TestRowsFromMACDynamicFieldDefs(t *testing.T) {
 	rows := rowsFromMACDynamicFieldDefs([]proto.MACDynamicFieldDef{{
 		Bit:         0x25,
@@ -348,6 +394,27 @@ func TestRowsFromICFQSResponses(t *testing.T) {
 	columns, rows = rowsFromICFQSListItems(listRaw)
 	if len(columns) != 2 || columns[1] != "NOW" || rows[0][1] != "12.34" {
 		t.Fatalf("unexpected icfqs list rows: columns=%#v rows=%#v", columns, rows)
+	}
+}
+
+func TestICFQSQuoteResponseVariants(t *testing.T) {
+	head := map[string]any{"ItemHead": []any{"Code", "NOW"}}
+	items := []any{map[string]any{"Item": []any{"000001"}}}
+	quotes := map[string]any{"ColName": []any{"Code", "NOW"}, "Content": []any{[]any{"000001"}}}
+	for name, raw := range map[string]map[string]any{
+		"lower":       {"listhead": head, "listitem": items},
+		"camel":       {"listHead": head, "listItem": items},
+		"one table":   {"ResultSets": []any{quotes}},
+		"empty list":  {"ListItem": []any{}, "ListHead": head, "ResultSets": []any{nil, quotes}},
+		"prefer list": {"ListHead": head, "ListItem": items, "ResultSets": []any{nil}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			columns, rows := rowsFromICFQSListItems(raw)
+			if len(columns) != 2 || columns[0] != "Code" || len(rows) != 1 ||
+				len(rows[0]) != 2 || rows[0][0] != "000001" || rows[0][1] != "" {
+				t.Fatalf("columns=%v rows=%v", columns, rows)
+			}
+		})
 	}
 }
 

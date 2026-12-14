@@ -47,7 +47,7 @@ type ICFQSTable struct {
 // NewICFQS 创建访问默认 ICFQS 服务的 HTTP 客户端。
 //
 // 参数 `opts` 为按顺序覆盖默认地址、`http.Client`、超时等配置的函数式选项，后传入的选项优先生效；
-// 不传选项时使用 `DefaultICFQSAddress` 与内置 2 秒超时。返回的客户端零值不可用，方法可并发调用。
+// 不传选项时使用 `DefaultICFQSAddress` 与内置 8 秒超时。返回的客户端零值不可用，方法可并发调用。
 func NewICFQS(opts ...ICFQSOption) *ICFQSClient {
 	client := &ICFQSClient{
 		address: DefaultICFQSAddress,
@@ -154,25 +154,73 @@ func ICFQSFormatTables(raw map[string]any) []ICFQSTable {
 	tables := make([]ICFQSTable, 0, len(resultSets))
 	for _, resultSet := range resultSets {
 		rs, _ := resultSet.(map[string]any)
-		columns := icfqsColumns(rs)
-		content, _ := rs["Content"].([]any)
-		table := ICFQSTable{Rows: make([]map[string]any, 0, len(content))}
-		for _, rawRow := range content {
-			values, _ := rawRow.([]any)
-			row := make(map[string]any, len(columns))
-			for i, column := range columns {
-				// 按下标把数组形式的行值对齐到列名；列数多于值时补空值占位。
-				if i < len(values) {
-					row[column] = values[i]
-				} else {
-					row[column] = nil
-				}
-			}
-			table.Rows = append(table.Rows, row)
-		}
-		tables = append(tables, table)
+		_, rows := icfqsResultSetRows(rs)
+		tables = append(tables, ICFQSTable{Rows: rows})
 	}
 	return tables
+}
+
+// ICFQSFormatQuotes 将 ICFQSQuotesBatchRaw 的响应转换为按服务端顺序排列的列名和按列名索引的行。
+// 优先读取 ListHead 和 ListItem，缺失时取 ResultSets 的第二张表。
+// 仅有一张表或带非空 tables 列表时取第一张表。缺失的单元格填 nil。
+func ICFQSFormatQuotes(raw map[string]any) (columns []string, rows []map[string]any) {
+	var heads, items []any
+	for _, key := range []string{"ListHead", "listhead", "listHead"} {
+		head, _ := raw[key].(map[string]any)
+		if heads, _ = head["ItemHead"].([]any); len(heads) > 0 {
+			break
+		}
+	}
+	for _, key := range []string{"ListItem", "listitem", "listItem"} {
+		if items, _ = raw[key].([]any); len(items) > 0 {
+			break
+		}
+	}
+	if len(heads) > 0 && len(items) > 0 {
+		columns = icfqsColumnNames(heads)
+		rows = make([]map[string]any, 0, len(items))
+		for _, rawItem := range items {
+			item, _ := rawItem.(map[string]any)
+			values, _ := item["Item"].([]any)
+			rows = append(rows, icfqsRow(columns, values))
+		}
+		return columns, rows
+	}
+
+	resultSets, _ := raw["ResultSets"].([]any)
+	if len(resultSets) == 0 {
+		return nil, nil
+	}
+	tables, _ := raw["tables"].([]any)
+	index := 0
+	if len(resultSets) > 1 && len(tables) == 0 {
+		index = 1
+	}
+	rs, _ := resultSets[index].(map[string]any)
+	return icfqsResultSetRows(rs)
+}
+
+func icfqsResultSetRows(rs map[string]any) ([]string, []map[string]any) {
+	columns := icfqsColumns(rs)
+	content, _ := rs["Content"].([]any)
+	rows := make([]map[string]any, 0, len(content))
+	for _, rawRow := range content {
+		values, _ := rawRow.([]any)
+		rows = append(rows, icfqsRow(columns, values))
+	}
+	return columns, rows
+}
+
+func icfqsRow(columns []string, values []any) map[string]any {
+	row := make(map[string]any, len(columns))
+	for i, column := range columns {
+		if i < len(values) {
+			row[column] = values[i]
+		} else {
+			row[column] = nil
+		}
+	}
+	return row
 }
 
 // ICFQSTopicListRaw 分页查询话题列表，返回原始响应映射。
@@ -339,9 +387,9 @@ func (client *ICFQSClient) ICFQSYYBDetailRaw(ctx context.Context, yybName string
 	return client.PostTQL(ctx, "CWServ.cfg_fx_yzlhb", []any{"tjyyb", startDate, endDate, "", yybName, 0, 2000})
 }
 
-// ICFQSYZDetailRaw 查询主力资金明细，返回原始响应映射。
+// ICFQSYZDetailRaw 查询游资席位详情，返回原始响应映射。
 //
-// 参数 `ctx` 为请求上下文；参数 `code` 为证券代码；参数 `startDate`、`endDate` 为查询区间起止日期文本，
+// 参数 `ctx` 为请求上下文；参数 `code` 为游资代码；参数 `startDate`、`endDate` 为查询区间起止日期文本，
 // 日期格式由服务端约定。传输或响应解析失败时返回 `nil` 与错误。
 func (client *ICFQSClient) ICFQSYZDetailRaw(ctx context.Context, code string, startDate string, endDate string) (map[string]any, error) {
 	return client.PostTQL(ctx, "CWServ.cfg_fx_yzlhb", []any{"yzxq", startDate, endDate, code, "", 0, 2000})
@@ -460,16 +508,20 @@ func parseICFQSTQLResponse(raw []byte) (map[string]any, error) {
 	return nil, fmt.Errorf("cannot parse icfqs response: %s", icfqsPreview(string(raw), 200))
 }
 
+func icfqsColumnNames(rawColumns []any) []string {
+	columns := make([]string, 0, len(rawColumns))
+	for _, rawColumn := range rawColumns {
+		columns = append(columns, fmt.Sprint(rawColumn))
+	}
+	return columns
+}
+
 // icfqsColumns 提取结果集列名：优先使用 `ColName` 数组，缺失时回退到 `ColDes` 中的 `Name` 字段。
 //
 // 参数 `resultSet` 为单个结果集映射；两种列定义都缺失时返回 `nil`。
 func icfqsColumns(resultSet map[string]any) []string {
 	if rawColumns, ok := resultSet["ColName"].([]any); ok && len(rawColumns) > 0 {
-		columns := make([]string, 0, len(rawColumns))
-		for _, rawColumn := range rawColumns {
-			columns = append(columns, fmt.Sprint(rawColumn))
-		}
-		return columns
+		return icfqsColumnNames(rawColumns)
 	}
 	if rawColumnDefs, ok := resultSet["ColDes"].([]any); ok {
 		columns := make([]string, 0, len(rawColumnDefs))

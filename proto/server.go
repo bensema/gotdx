@@ -205,7 +205,7 @@ func (obj *Announcement) ParseResponse(header *RespHeader, data []byte) error {
 		return fmt.Errorf("invalid announcement text length: %d", len(data))
 	}
 	obj.reply.HasContent = true
-	obj.reply.ExpireDate = fmt.Sprintf("%04d-%02d-%02d", dateRaw/10000, (dateRaw%10000)/100, dateRaw%100)
+	obj.reply.ExpireDate = formatMarketYMD(dateRaw)
 	pos := 11
 	obj.reply.Title = Utf8ToGbk(data[pos : pos+titleLen])
 	pos += titleLen
@@ -270,6 +270,38 @@ func (obj *Info) BuildRequest() ([]byte, error) {
 	return buf.Bytes(), err
 }
 
+// 服务端时间缺失或越界时留空。直接调用 time.Date 会把错误日期滚动到下个月。
+func formatMarketYMD(date uint32) string {
+	d, err := parseYMD(date)
+	if err != nil {
+		return ""
+	}
+	return d.Format(time.DateOnly)
+}
+
+func formatMarketHMS(hour, minute, second int) string {
+	if hour > 23 || minute > 59 || second > 59 {
+		return ""
+	}
+	return fmt.Sprintf("%02d:%02d:%02d", hour, minute, second)
+}
+
+func formatLoginClock(year, month, day, hour, minute, second int) string {
+	if month > 12 || day > 31 {
+		return ""
+	}
+	d := formatMarketYMD(uint32(year*10000 + month*100 + day))
+	t := formatMarketHMS(hour, minute, second)
+	if d == "" || t == "" {
+		return ""
+	}
+	return d + " " + t
+}
+
+func formatServerDateTime(date, clock uint32) string {
+	return formatLoginClock(int(date/10000), int(date/100%100), int(date%100), int(clock/10000), int(clock/100%100), int(clock%100))
+}
+
 // ParseResponse 按固定字节偏移解析服务端信息响应；响应不足定长下限四百二十七字节时返回错误。
 //
 // 参数 `header` 为服务端响应头，`data` 为响应负载字节流；解析成功返回 `nil`，
@@ -294,19 +326,7 @@ func (obj *Info) ParseResponse(header *RespHeader, data []byte) error {
 	// 第三百九十七至四百字节为打包日期，第四百零一至四百零四字节为打包时间；日期为零时不填充时间。
 	dateNow := binary.LittleEndian.Uint32(data[397:401])
 	timeNow := binary.LittleEndian.Uint32(data[401:405])
-	if dateNow != 0 {
-		ts := time.Date(
-			int(dateNow/10000),
-			time.Month((dateNow%10000)/100),
-			int(dateNow%100),
-			int(timeNow/10000),
-			int((timeNow%10000)/100),
-			int(timeNow%100),
-			0,
-			time.Local,
-		)
-		obj.reply.TimeNow = ts.Format("2006-01-02 15:04:05")
-	}
+	obj.reply.TimeNow = formatServerDateTime(dateNow, timeNow)
 	// 区域编号第三百八十九至三百九十字节，待确认开关位第三百九十五至三百九十六字节。
 	obj.reply.Region = binary.LittleEndian.Uint16(data[389:391])
 	obj.reply.MaybeSwitch = binary.LittleEndian.Uint16(data[395:397])

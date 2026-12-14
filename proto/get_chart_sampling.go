@@ -79,14 +79,15 @@ func (obj *GetChartSampling) BuildRequest() ([]byte, error) {
 	if err := binary.Write(buf, binary.LittleEndian, obj.request); err != nil {
 		return nil, err
 	}
-	// 通用构造函数补全压缩标识、序号、报文类型与命令码，输出完整请求包。
+	// 0x0fd1 的 37 字节请求体在保留段后还有一个零字节。
+	buf.WriteByte(0)
 	return buildGenericRequest(0x0c, 0, 0x01, KMSG_CHARTSAMPLING, buf.Bytes())
 }
 
 // ParseResponse 解析服务端返回的抽样价格序列并填充响应对象。
 //
 // 参数 `header` 为协议响应头，`data` 为去除响应头后的报文体。
-// 前 42 字节为定长报文头：0:2 市场代码，2:8 证券代码，34:36 价格点数，36:40 昨收价；
+// 前 42 字节为定长报文头：0:2 市场代码，2:8 证券代码，36:40 昨收价，40:42 价格点数；
 // 偏移 42 起为逐点排列的价格序列，每个价格占 4 字节；报文不足定长报文头长度时返回截断错误。
 func (obj *GetChartSampling) ParseResponse(header *RespHeader, data []byte) error {
 	obj.respHeader = header
@@ -100,14 +101,15 @@ func (obj *GetChartSampling) ParseResponse(header *RespHeader, data []byte) erro
 	obj.reply.Market = binary.LittleEndian.Uint16(data[:2])
 	// 2:8 六字节定长代码，解码后去除尾部填充。
 	obj.reply.Code = Utf8ToGbk(data[2:8])
-	// 34:36 抽样价格点数。
-	obj.reply.Count = binary.LittleEndian.Uint16(data[34:36])
 	// 36:40 昨收价。
 	obj.reply.PreClose = float64(math.Float32frombits(binary.LittleEndian.Uint32(data[36:40])))
 
-	// 价格序列从偏移 42 开始，每点 4 字节；剩余字节不足时即停止，避免尾部截断越界。
+	// 仅解析报文中完整的价格点，最多取服务端声明的点数。
+	count := min(int(binary.LittleEndian.Uint16(data[40:42])), (len(data)-42)/4)
+	obj.reply.Count = uint16(count)
+	obj.reply.Prices = make([]float64, 0, count)
 	pos := 42
-	for i := uint16(0); i < obj.reply.Count && pos+4 <= len(data); i++ {
+	for range count {
 		obj.reply.Prices = append(obj.reply.Prices, float64(math.Float32frombits(binary.LittleEndian.Uint32(data[pos:pos+4]))))
 		pos += 4
 	}

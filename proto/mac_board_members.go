@@ -7,6 +7,13 @@ import (
 	"math"
 )
 
+// MACBoardMembersBitmap 为 0x122c 保留前 128 个字段位，并写入排除条件和扩展模式。
+// 仅用于请求，响应仍按服务端返回的完整位图解码。
+func MACBoardMembersBitmap(fields [20]byte, filter uint8) [20]byte {
+	fields[16], fields[17], fields[18], fields[19] = 0, filter, 0, 1
+	return fields
+}
+
 // MACBoardMembers 查询指定板块的成分股列表，仅返回市场、代码与名称。
 //
 // 使用时先由 NewMACBoardMembers 构造对象，再依次调用 BuildRequest、ParseResponse，最后读取响应结果。
@@ -27,7 +34,7 @@ type MACBoardMembersRequest struct {
 	PageSize  uint8    // 每页条数，为 0 时默认取 80。
 	Zero      uint8    // 协议保留字节，语义待确认。
 	SortOrder uint16   // 排序方向编号，取值见根包 `MACSortOrder*` 常量（1 为降序、2 为升序、0 为不指定），为 0 时默认回填 1。
-	Extra     [20]byte // 扩展请求段（排序/过滤参数），具体位域语义待确认。
+	Extra     [20]byte // 无行情字段的请求位图，末四字节为控制区。
 }
 
 // MACBoardMembersReply 保存成分股列表查询返回的板块名称、计数与逐条成分股。
@@ -64,6 +71,7 @@ func NewMACBoardMembers(req *MACBoardMembersRequest) *MACBoardMembers {
 	obj.request.SortType = 14
 	obj.request.PageSize = 80
 	obj.request.SortOrder = 1
+	obj.request.Extra = MACBoardMembersBitmap([20]byte{}, 0)
 	if req != nil {
 		obj.applyRequest(req)
 	}
@@ -71,6 +79,9 @@ func NewMACBoardMembers(req *MACBoardMembersRequest) *MACBoardMembers {
 }
 
 func (obj *MACBoardMembers) applyRequest(req *MACBoardMembersRequest) {
+	if req.Extra == ([20]byte{}) {
+		req.Extra = obj.request.Extra
+	}
 	if req.PageSize == 0 {
 		req.PageSize = 80
 	}
@@ -198,16 +209,18 @@ type MACBoardMemberQuoteItem struct {
 	PEDynamic          float64 // 动态市盈率，单精度浮点还原。
 	Zero16             float64 // 槽位 15 的浮点副本，语义待确认。
 	LotSizeInfo        uint32  // 槽位 15 整数值，具体含义待确认。
-	Unknown23          float64 // 槽位 16 指标，语义待确认。
-	Zero17             float64 // 槽位 16 别名字段，语义待确认。
-	DividendYield      float64 // 股息率，单精度浮点还原。
+	BoardStrength      int32   // 板块强度，上涨与下跌家数之差。
+	Unknown23          float64 // 板块强度的兼容字段。
+	Zero17             float64 // 板块强度的兼容字段。
+	DividendYield      float64 // 每股股息（元）。
 	RiseSpeed          float64 // 涨速，复用涨速槽位。
 	CurrentVol         uint16  // 现量，由现量四字节取低两字节得到。
 	LastVolume         uint32  // 现量，四字节无符号整数。
 	Turnover           float64 // 换手率，单精度浮点还原。
 	TurnoverRate       float64 // 换手率，复用换手率槽位。
 	Unknown21          float64 // 标签位图的浮点副本，语义待确认。
-	SomeBitmap         uint32  // 标签位图，四字节，位定义语义待确认。
+	StockTagFlags      uint32  // 股票标签位图。
+	SomeBitmap         uint32  // StockTagFlags 的兼容别名。
 	Unknown22          float64 // 小数位标志的浮点副本，语义待确认。
 	DecimalPoint       uint32  // 价格小数位数，四字节。
 	LimitUp            float64 // 涨停价，复用买入限价槽位。
@@ -220,7 +233,8 @@ type MACBoardMemberQuoteItem struct {
 	LotSize            uint32  // 每手股数，四字节。
 	LotSizeBoardSymbol string  // 由每手股数换算得到的板块标识代码。
 	Unknown27          float64 // 槽位 26 别名字段，语义待确认。
-	PreIPOV            float64 // 槽位 26 指标，原始语义待确认。
+	PreIOPV            float64 // 昨日基金份额参考净值。
+	PreIPOV            float64 // PreIOPV 的兼容别名。
 	RiseSpeed2         float64 // 涨速，复用涨速槽位的第二别名。
 	SpeedPct           float64 // 涨速百分比，单精度浮点还原。
 	Zero29             float64 // 科创板标志的浮点副本，语义待确认。
@@ -229,7 +243,8 @@ type MACBoardMemberQuoteItem struct {
 	PEStatic           float64 // 静态市盈率，单精度浮点还原。
 	PETTM              float64 // 滚动市盈率（TTM），单精度浮点还原。
 	Unknown31          float64 // 末槽位别名字段，语义待确认。
-	UnknownClosePrice  float64 // 末槽位指标，原始语义待确认。
+	MainNetAmount      float64 // 今日主力净流入。
+	UnknownClosePrice  float64 // MainNetAmount 的兼容别名。
 }
 
 // NewMACBoardMembersQuotes 创建成分股报价查询对象；请求参数为空时使用内置默认参数与默认位图。
@@ -251,11 +266,8 @@ func NewMACBoardMembersQuotes(req *MACBoardMembersQuotesRequest) *MACBoardMember
 	obj.request.SortType = 14
 	obj.request.PageSize = 80
 	obj.request.SortOrder = 1
-	obj.request.Extra = [21]byte{
-		0x00, 0xff, 0xfc, 0xe1, 0xcc, 0x3f, 0x08, 0x03, 0x01, 0x00,
-		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-		0x00,
-	}
+	bitmap := MACBoardMembersBitmap(defaultMACBoardMembersQuotesFieldBitmap(), 0)
+	copy(obj.request.Extra[1:], bitmap[:])
 	if req != nil {
 		obj.applyRequest(req)
 	}
@@ -379,7 +391,8 @@ func (obj *MACBoardMembersQuotes) ParseResponse(header *RespHeader, data []byte)
 		item.PEDynamic = floatAt(14)
 		item.LotSizeInfo = uintAt(15)
 		item.Zero16 = float64(item.LotSizeInfo)
-		item.Unknown23 = floatAt(16)
+		item.BoardStrength = int32(uintAt(16))
+		item.Unknown23 = float64(item.BoardStrength)
 		item.Zero17 = item.Unknown23
 		item.DividendYield = floatAt(17)
 		// 槽位 27 为涨速；槽位 18 起为现量、换手、标签位图、价格精度、涨跌停价等盘口字段。
@@ -390,7 +403,8 @@ func (obj *MACBoardMembersQuotes) ParseResponse(header *RespHeader, data []byte)
 		item.CurrentVol = uint16(item.LastVolume)
 		item.Turnover = floatAt(19)
 		item.TurnoverRate = item.Turnover
-		item.SomeBitmap = uintAt(20)
+		item.StockTagFlags = uintAt(20)
+		item.SomeBitmap = item.StockTagFlags
 		item.Unknown21 = float64(item.SomeBitmap)
 		item.DecimalPoint = uintAt(21)
 		item.Unknown22 = float64(item.DecimalPoint)
@@ -403,7 +417,8 @@ func (obj *MACBoardMembersQuotes) ParseResponse(header *RespHeader, data []byte)
 		item.LotSize = uintAt(25)
 		item.LotSizeBoardSymbol = macLotSizeBoardSymbol(item.LotSize)
 		item.Unknown26 = float64(item.LotSize)
-		item.PreIPOV = floatAt(26)
+		item.PreIOPV = floatAt(26)
+		item.PreIPOV = item.PreIOPV
 		item.Unknown27 = item.PreIPOV
 		item.RiseSpeed2 = item.SpeedPct
 		// 槽位 28 到 31 为板块标志、滚动市盈率、静态市盈率及末槽位，末槽位语义待确认。
@@ -412,7 +427,8 @@ func (obj *MACBoardMembersQuotes) ParseResponse(header *RespHeader, data []byte)
 		item.Zero29 = float64(item.KCBFlag)
 		item.PETTM = floatAt(29)
 		item.PEStatic = floatAt(30)
-		item.UnknownClosePrice = floatAt(31)
+		item.MainNetAmount = floatAt(31)
+		item.UnknownClosePrice = item.MainNetAmount
 		item.Unknown31 = item.UnknownClosePrice
 
 		obj.reply.Stocks = append(obj.reply.Stocks, item)

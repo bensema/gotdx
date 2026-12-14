@@ -45,7 +45,7 @@ type SecurityQuote struct {
 	Open       float64 // 今开价，单位为元，基准价加差值后除以 100。
 	High       float64 // 最高价，单位为元，基准价加差值后除以 100。
 	Low        float64 // 最低价，单位为元，基准价加差值后除以 100。
-	ServerTime string  // 快照更新时间，格式为 HH:MM:SS.000。
+	ServerTime string  // 主站快照更新时间 HH:MM:SS.000，可晚于收盘。最后成交时间见逐笔成交。
 	NegPrice   float64 // 特殊价格字段，基准差值除以 100，常见场景下可忽略，语义待确认。
 	Vol        int     // 总成交量，变长整数解码。
 	CurVol     int     // 现量（最近一笔成交量），变长整数解码。

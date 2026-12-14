@@ -28,7 +28,7 @@ type MACBoardMembersQuotesDynamicRequest struct {
 	Zero        uint8    // 协议保留字节，语义待确认。
 	SortOrder   uint8    // 排序方向编号，取值见根包 `MACSortOrder*` 常量（1 为降序、2 为升序、0 为不指定），为 0 时默认回填 1。
 	Filter      uint8    // 成分股排除条件位图，位定义见根包 `MACFilter*` 常量，可按位或叠加，覆盖位图第 17 字节。
-	FieldBitmap [20]byte // 指标字段位图，共 160 位，每一位声明一个指标字段；为空时使用内置默认位图。
+	FieldBitmap [20]byte // 前 16 字节为字段位图，后 4 字节由协议填入控制参数。全零使用默认字段。
 }
 
 // MACDynamicFieldDef 描述一个由位图激活的动态字段，包含位号、取值名称、二进制格式、
@@ -281,10 +281,7 @@ func (obj *MACBoardMembersQuotesDynamic) BuildRequest() ([]byte, error) {
 	if err := binary.Write(payload, binary.LittleEndian, obj.request.Zero); err != nil {
 		return nil, err
 	}
-	fieldBitmap := obj.request.FieldBitmap
-	// 协议固定约定：过滤条件覆盖位图第 17 字节，第 19 字节最低位置 1。
-	fieldBitmap[17] = obj.request.Filter
-	fieldBitmap[19] |= 1
+	fieldBitmap := MACBoardMembersBitmap(obj.request.FieldBitmap, obj.request.Filter)
 	if _, err := payload.Write(fieldBitmap[:]); err != nil {
 		return nil, err
 	}
@@ -327,11 +324,7 @@ func (obj *MACBoardMembersQuotesDynamic) ParseResponse(header *RespHeader, data 
 		for _, field := range obj.reply.ActiveFields {
 			raw := row[fieldPos : fieldPos+4]
 			value := decodeMACDynamicValue(field.Format, raw)
-			item.Values[field.Name] = value
-			// 同一数值同时写入别名键，避免上层按旧字段名取值时缺失。
-			for _, alias := range field.Aliases {
-				item.Values[alias] = value
-			}
+			field.setValue(item.Values, value)
 			fieldPos += 4
 		}
 		obj.reply.Stocks = append(obj.reply.Stocks, item)
@@ -344,6 +337,16 @@ func (obj *MACBoardMembersQuotesDynamic) ParseResponse(header *RespHeader, data 
 // Response 返回解码完成的动态字段报价响应；未调用 ParseResponse 前内容为零值。
 func (obj *MACBoardMembersQuotesDynamic) Response() *MACBoardMembersQuotesDynamicReply {
 	return obj.reply
+}
+
+// setValue 确保正式字段优先于旧别名，例如 float_shares 与 pre_iopv 的历史别名同名。
+func (field MACDynamicFieldDef) setValue(values map[string]any, value any) {
+	values[field.Name] = value
+	for _, alias := range field.Aliases {
+		if _, exists := values[alias]; !exists {
+			values[alias] = value
+		}
+	}
 }
 
 // decodeMACDynamicValue 按字段格式把 4 字节原始值解码为整数或浮点；

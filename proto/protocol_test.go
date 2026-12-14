@@ -609,6 +609,50 @@ func TestGetSecurityQuotesBuildRequestAndParseResponse(t *testing.T) {
 	}
 }
 
+func TestSecurityQuoteServerTime(t *testing.T) {
+	cases := []struct {
+		market              byte
+		code                string
+		basePrice, timeDiff int
+		want                string
+	}{
+		// 构造整点前后两笔不同价格的报价。
+		{0, "000001", 1201, 13_594_500, "13:59:57.000"},
+		{0, "000001", 1202, 13_998_799, "14:00:00.000"},
+		// 实测的基准价和差值，预期时间来自 0x0547 的独立 HHMMSS 字段。
+		{2, "920009", 2437, 14_997_564, "15:00:00.000"},
+		{1, "600519", 153980, 15_146_221, "15:30:02.000"},
+		{1, "510880", 3455, 152_999_553, "15:30:03.000"},
+		{1, "900901", 505, 150_000_487, "15:00:01.000"},
+		{1, "113052", 1_111_310, 1_498_918_642, "15:00:03.000"},
+		// 上午的三位、四位报价，以及缺失或越界的时间。
+		{1, "510880", 3455, 9_30_00_000 - 3455, "09:30:00.000"},
+		{1, "113052", 1_111_310, 9_30_00_0000 - 1_111_310, "09:30:00.000"},
+		{0, "000001", 1201, 0, "00:00:00.000"},
+		{1, "520800", 0, 1000, "00:00:00.000"},
+		{0, "000001", 1201, 24_00_00_00 - 1201, "00:00:00.000"},
+		{0, "000001", 1201, 9_60_00_00 - 1201, "00:00:00.000"},
+		{0, "000001", 1201, 9_30_60_00 - 1201, "00:00:00.000"},
+	}
+	for _, tc := range cases {
+		data := []byte{0, 0, 1, 0, tc.market}
+		data = append(data, tc.code...)
+		data = append(data, 0, 0) // 活跃度
+		data = append(data, encodePrice(tc.basePrice)...)
+		data = append(data, 0, 0, 0, 0) // 昨收、开、高、低差值
+		data = append(data, encodePrice(tc.timeDiff)...)
+		data = append(data, make([]byte, 41)...) // 其余量价、五档及尾部字段
+
+		msg := NewGetSecurityQuotes(nil)
+		if err := msg.ParseResponse(&RespHeader{}, data); err != nil {
+			t.Fatal(err)
+		}
+		if got := msg.Response().List[0].ServerTime; got != tc.want {
+			t.Errorf("%s base=%d delta=%d: ServerTime = %s, want %s", tc.code, tc.basePrice, tc.timeDiff, got, tc.want)
+		}
+	}
+}
+
 func TestGetIndexMomentumBuildRequestAndParseResponse(t *testing.T) {
 	msg := NewGetIndexMomentum(&GetIndexMomentumRequest{
 		Market: 1,
@@ -940,7 +984,7 @@ func TestGetIndexInfoBuildRequestAndParseResponse(t *testing.T) {
 	buf.Write(encodePrice(5))
 	buf.Write(encodePrice(20))
 	buf.Write(encodePrice(-30))
-	buf.Write(encodePrice(100))
+	buf.Write(encodePrice(15_30_58_00 - 1234))
 	buf.Write(encodePrice(15))
 	buf.Write(encodePrice(10000))
 	buf.Write(encodePrice(500))
@@ -962,6 +1006,9 @@ func TestGetIndexInfoBuildRequestAndParseResponse(t *testing.T) {
 	reply := msg.Response()
 	if reply.OrderCount != 1 || reply.Code != "000001" || reply.Active != 7 {
 		t.Fatalf("unexpected reply: %+v", reply)
+	}
+	if reply.ServerTime != "15:30:58.000" {
+		t.Fatalf("unexpected index time: %s", reply.ServerTime)
 	}
 	if math.Abs(reply.Close-12.34) > 0.001 || math.Abs(reply.PreClose-12.24) > 0.001 || math.Abs(reply.Diff-0.10) > 0.001 {
 		t.Fatalf("unexpected price fields: %+v", reply)
@@ -1014,7 +1061,7 @@ func TestGetQuotesListBuildRequestAndParseResponse(t *testing.T) {
 	buf.Write(encodePrice(5))
 	buf.Write(encodePrice(20))
 	buf.Write(encodePrice(-30))
-	buf.Write(encodePrice(100))
+	buf.Write(encodePrice(9_30_00_01 - 1234))
 	buf.Write(encodePrice(15))
 	buf.Write(encodePrice(10000))
 	buf.Write(encodePrice(500))
@@ -1069,6 +1116,9 @@ func TestGetQuotesListBuildRequestAndParseResponse(t *testing.T) {
 		t.Fatalf("unexpected reply: %+v", reply)
 	}
 	item := reply.List[0]
+	if item.ServerTime != "09:30:00.000" {
+		t.Fatalf("unexpected list time: %s", item.ServerTime)
+	}
 	if item.Code != "600000" || math.Abs(item.Close-12.34) > 0.001 || math.Abs(item.PreClose-12.24) > 0.001 {
 		t.Fatalf("unexpected item prices: %+v", item)
 	}
@@ -1116,7 +1166,7 @@ func TestGetQuotesBuildRequestAndParseResponse(t *testing.T) {
 	buf.Write(encodePrice(5))
 	buf.Write(encodePrice(20))
 	buf.Write(encodePrice(-30))
-	buf.Write(encodePrice(100))
+	buf.Write(encodePrice(11_30_00_01 - 1234))
 	buf.Write(encodePrice(15))
 	buf.Write(encodePrice(10000))
 	buf.Write(encodePrice(500))
@@ -1168,6 +1218,9 @@ func TestGetQuotesBuildRequestAndParseResponse(t *testing.T) {
 	if msg.Response().Count != 1 || msg.Response().List[0].Code != "600000" {
 		t.Fatalf("unexpected reply: %+v", msg.Response())
 	}
+	if got := msg.Response().List[0].ServerTime; got != "11:30:00.000" {
+		t.Fatalf("unexpected quote time: %s", got)
+	}
 }
 
 func TestGetVolumeProfileBuildRequestAndParseResponse(t *testing.T) {
@@ -1200,7 +1253,7 @@ func TestGetVolumeProfileBuildRequestAndParseResponse(t *testing.T) {
 	buf.Write(encodePrice(5))
 	buf.Write(encodePrice(20))
 	buf.Write(encodePrice(-30))
-	buf.Write(encodePrice(100))
+	buf.Write(encodePrice(13_00_00_01 - 1234))
 	buf.Write(encodePrice(15))
 	buf.Write(encodePrice(10000))
 	buf.Write(encodePrice(500))
@@ -1235,6 +1288,9 @@ func TestGetVolumeProfileBuildRequestAndParseResponse(t *testing.T) {
 	reply := msg.Response()
 	if reply.Count != 2 || reply.Code != "600000" || len(reply.VolProfiles) != 2 {
 		t.Fatalf("unexpected reply: %+v", reply)
+	}
+	if reply.ServerTime != "13:00:00.000" {
+		t.Fatalf("unexpected profile time: %s", reply.ServerTime)
 	}
 	if math.Abs(reply.Close-12.34) > 0.001 || math.Abs(reply.VolProfiles[0].Price-12.34) > 0.001 || math.Abs(reply.VolProfiles[1].Price-12.36) > 0.001 {
 		t.Fatalf("unexpected profile prices: %+v", reply)

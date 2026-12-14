@@ -36,7 +36,7 @@ type GetVolumeProfileReply struct {
 	High        float64             // 最高价，单位为元，基准价加差值后除以 100。
 	Low         float64             // 最低价，单位为元，基准价加差值后除以 100。
 	PreClose    float64             // 昨收价，单位为元，基准价加差值后除以 100。
-	ServerTime  string              // 服务端时间，由 `formatServerTime` 格式化。
+	ServerTime  string              // 快照更新时间，格式为 HH:MM:SS.000。
 	NegPrice    float64             // 特殊价格字段，基准差值除以 100，语义待确认。
 	Vol         int                 // 总成交量，变长整数解码。
 	CurVol      int                 // 现量（最近一笔成交量），变长整数解码。
@@ -123,8 +123,7 @@ func (obj *GetVolumeProfile) ParseResponse(header *RespHeader, data []byte) erro
 	openDiff := getprice(data, &pos)
 	highDiff := getprice(data, &pos)
 	lowDiff := getprice(data, &pos)
-	// 服务端时间原始编码，交 `formatServerTime` 格式化。
-	serverTimeRaw := getprice(data, &pos)
+	serverTimeDiff := getprice(data, &pos)
 	// 特殊价格差值，语义待确认。
 	negPriceRaw := getprice(data, &pos)
 	// 总成交量与现量，均为变长整数解码。
@@ -177,7 +176,7 @@ func (obj *GetVolumeProfile) ParseResponse(header *RespHeader, data []byte) erro
 	obj.reply.High = float64(basePrice+highDiff) / 100.0
 	obj.reply.Low = float64(basePrice+lowDiff) / 100.0
 	obj.reply.PreClose = float64(basePrice+preCloseDiff) / 100.0
-	obj.reply.ServerTime = formatServerTime(serverTimeRaw)
+	obj.reply.ServerTime = formatServerTime(basePrice, serverTimeDiff)
 	obj.reply.NegPrice = float64(negPriceRaw) / 100.0
 
 	return nil
